@@ -86,7 +86,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(now);
   hooks.compact = false;
-  hooks.values = [{ commandVersion: "1", activity: { orders: [], wagers: dailyFixtures } }];
+  hooks.values = [{ commandVersion: "1", activity: { orders: [], wagers: dailyFixtures } }, { liveEventIds: new Set(["live-sun"]), failures: 0 }];
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
