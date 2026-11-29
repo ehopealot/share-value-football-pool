@@ -53,7 +53,8 @@ function members(page: ReactNode) {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-06T20:00:00.000Z"));
-  hooks.values = [{ commandVersion: "1", activity: { orders: [], wagers: fixtures } }];
+  // Live now requires confirmed provider state, not merely a past kickoff time.
+  hooks.values = [{ commandVersion: "1", activity: { orders: [], wagers: fixtures } }, { liveEventIds: new Set(["Live", "OldWeek"]), failures: 0 }];
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -95,23 +96,34 @@ describe("Activity and Live games views", () => {
     hooks.values[0] = { commandVersion: "1", activity: { orders: [], wagers: [fixtures[2]] } };
     const page = renderLiveGamesPage();
     expect(members(page)).toEqual([]);
-    expect(renderToStaticMarkup(page)).toContain("There are no bets right now");
+    expect(renderToStaticMarkup(page)).toContain("There are no live bets right now");
     expect(elements(page).some((element) => element.type === "select")).toBe(false);
     expect(elements(page).filter((element) => element.type === "input" && element.props.type === "checkbox")).toHaveLength(0);
   });
 
   it("keeps Live on the current week and grouped by member regardless of Activity filters", () => {
-    hooks.values[1] = "2026-08-25T07:00:00.000Z";
-    hooks.values[2] = true;
+    hooks.values[2] = "2026-08-25T07:00:00.000Z";
+    hooks.values[3] = true;
     const page = renderLiveGamesPage();
     expect(members(page)[0].wagers.map((row: Wager) => row.wagerId)).toEqual(["mixed"]);
     expect(elements(page).some((element) => element.type === "select")).toBe(false);
     expect(renderToStaticMarkup(page)).not.toContain("Group by day");
   });
 
-  it("uses the exact empty message in both views when there are no bets", () => {
+  it("distinguishes checking, unavailable, and confirmed-empty live statuses", () => {
+    hooks.values[1] = undefined;
+    expect(renderToStaticMarkup(renderLiveGamesPage())).toContain("Checking live games…");
+    expect(members(renderLiveGamesPage())).toEqual([]);
+    hooks.values[1] = { liveEventIds: new Set(), failures: 1 };
+    expect(renderToStaticMarkup(renderLiveGamesPage())).toContain("Some live game statuses are unavailable. Retrying shortly…");
+    hooks.values[1] = { liveEventIds: new Set(), failures: 0 };
+    expect(renderToStaticMarkup(renderLiveGamesPage())).toContain("There are no live bets right now");
+    expect(members(renderLiveGamesPage())).toEqual([]);
+  });
+
+  it("uses view-specific empty messages when there are no bets", () => {
     hooks.values[0] = { commandVersion: "1", activity: { orders: [], wagers: [] } };
     expect(renderToStaticMarkup(renderActivityPage())).toContain("There are no bets right now");
-    expect(renderToStaticMarkup(renderLiveGamesPage())).toContain("There are no bets right now");
+    expect(renderToStaticMarkup(renderLiveGamesPage())).toContain("There are no live bets right now");
   });
 });
