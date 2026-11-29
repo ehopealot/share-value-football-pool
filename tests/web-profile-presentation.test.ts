@@ -26,9 +26,19 @@ describe("profile presentation", () => {
       wager({ status: "open", type: "straight" })
     ];
     expect(pickRecord(wagers)).toEqual({ wins: 2, losses: 1, refunded: 1 });
-    expect(formatPickRecord(pickRecord(wagers))).toBe("2-1");
-    expect(formatPickRecord({ wins: 0, losses: 0, refunded: 0 })).toBe("0-0");
+    expect(formatPickRecord(pickRecord(wagers))).toBe("2-1-1");
+    expect(formatPickRecord({ wins: 0, losses: 0, refunded: 0 })).toBe("0-0-0");
     expect(seasonPerformanceMicros(wagers)).toBe("200000000");
+  });
+
+  it.each(["straight", "teaser", "parlay"] as const)("counts refunded %s tickets as ties, not their individual legs", (type) => {
+    const wagers = [
+      wager({ status: "refunded", type, legs: [leg("2026-09-08T17:00:00.000Z"), leg("2026-09-08T20:00:00.000Z")] }),
+      wager({ status: "refunded", type }),
+      wager({ status: "open", type })
+    ];
+    expect(formatPickRecord(pickRecord(wagers))).toBe("0-0-2");
+    expect(seasonPerformanceMicros(wagers)).toBe("0");
   });
 
   it("lists every season week through the current week, plus weeks carrying the member's bets", () => {
