@@ -23,7 +23,7 @@ describe("member profile page", () => {
 
   it("shows season stats where every bet counts as one pick", () => {
     expect(page).toContain('<h2 className="table-ribbon">Season stats</h2>');
-    expect(page).toContain('<thead><tr><th scope="col">Bet type</th><th scope="col">Record</th><th scope="col">P&amp;L</th></tr></thead>');
+    expect(page).toContain('<thead><tr><th scope="col">Bet type</th><th scope="col">W-L-T</th><th scope="col">P&amp;L</th></tr></thead>');
     expect(page).toContain('<tr><th scope="row">Overall</th><td>{formatPickRecord(pickRecord(seasonWagers))}</td><td>{formatWeeklyPerformance(seasonPerformanceMicros(seasonWagers))}</td></tr>');
     for (const [label, type] of [["Straight", "straight"], ["Teasers", "teaser"], ["Parlays", "parlay"]]) {
       expect(page).toContain(`<tr><th scope="row">${label}</th><td>{recordOf(["${type}"])}</td><td>{performanceOf(["${type}"])}</td></tr>`);
@@ -31,7 +31,7 @@ describe("member profile page", () => {
     expect(page).toContain('formatWeeklyPerformance(seasonPerformanceMicros(seasonWagers.filter((wager) => types.includes(wager.type))))');
     expect(page).not.toContain('<th scope="row">Teaser</th>');
     expect(page).not.toContain('<th scope="row">Parlay</th>');
-    expect(page).toContain("Each bet counts as one pick. Refunded bets don't affect win-loss records.");
+    expect(page).toContain("Each bet counts as one pick. Refunded bets count as ties.");
     expect(page).not.toContain('<th scope="row">Refunded</th>');
     expect(page).not.toContain('<th scope="row">Season P&amp;L</th>');
   });

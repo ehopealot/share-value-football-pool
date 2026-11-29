@@ -18,7 +18,7 @@ export function pickRecord(wagers: Wager[]): PickRecord {
 }
 
 export function formatPickRecord(record: PickRecord): string {
-  return `${record.wins}-${record.losses}`;
+  return `${record.wins}-${record.losses}-${record.refunded}`;
 }
 
 /** Season P&L sums every settled ticket's performance; open tickets contribute zero. */
