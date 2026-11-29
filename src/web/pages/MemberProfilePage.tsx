@@ -57,17 +57,17 @@ function MemberProfileBody({ slug, memberId }: { slug: string; memberId: string 
   const selectedWagers = week === undefined ? seasonWagers : seasonWagers.filter((wager) => wager.weekStart === week);
   const { inProcess, settled, unstarted } = splitProfileWeekWagers(selectedWagers, now);
   const recordOf = (types: Wager["type"][]) => formatPickRecord(pickRecord(seasonWagers.filter((wager) => types.includes(wager.type))));
+  const performanceOf = (types: Wager["type"][]) => formatWeeklyPerformance(seasonPerformanceMicros(seasonWagers.filter((wager) => types.includes(wager.type))));
 
   return <Layout><div className="member-profile-page">
     <h1>{member.displayName}</h1>
     <p className="pool-context">{activeSeason ? `${activeSeason.label} · ` : ""}{member.role === "commissioner" ? "Commissioner" : "Member"}</p>
     {activeSeason ? <>
-      <section className="table-ribbon-section"><h2 className="table-ribbon">Season stats</h2><div className="table-scroll" tabIndex={0}><table><tbody>
-        <tr><th scope="row">Season record</th><td>{formatPickRecord(pickRecord(seasonWagers))}</td></tr>
-        <tr><th scope="row">Straight</th><td>{recordOf(["straight"])}</td></tr>
-        <tr><th scope="row">Teasers</th><td>{recordOf(["teaser"])}</td></tr>
-        <tr><th scope="row">Parlays</th><td>{recordOf(["parlay"])}</td></tr>
-        <tr><th scope="row">Season P&amp;L</th><td>{formatWeeklyPerformance(seasonPerformanceMicros(seasonWagers))}</td></tr>
+      <section className="table-ribbon-section"><h2 className="table-ribbon">Season stats</h2><div className="table-scroll" tabIndex={0}><table><thead><tr><th scope="col">Bet type</th><th scope="col">Record</th><th scope="col">P&amp;L</th></tr></thead><tbody>
+        <tr><th scope="row">Overall</th><td>{formatPickRecord(pickRecord(seasonWagers))}</td><td>{formatWeeklyPerformance(seasonPerformanceMicros(seasonWagers))}</td></tr>
+        <tr><th scope="row">Straight</th><td>{recordOf(["straight"])}</td><td>{performanceOf(["straight"])}</td></tr>
+        <tr><th scope="row">Teasers</th><td>{recordOf(["teaser"])}</td><td>{performanceOf(["teaser"])}</td></tr>
+        <tr><th scope="row">Parlays</th><td>{recordOf(["parlay"])}</td><td>{performanceOf(["parlay"])}</td></tr>
       </tbody></table></div><p className="profile-record-note">Each bet counts as one pick. Refunded bets don't affect win-loss records.</p></section>
       <section><h2>Bets</h2>
         <label>Week <select value={week ?? ALL_WEEKS_VALUE} onChange={(event) => setSelectedWeek(event.target.value)}><option value={ALL_WEEKS_VALUE}>All weeks</option>{weeks.map((start) => <option key={start} value={start}>{weekNumberLabel(start)}</option>)}</select></label>
