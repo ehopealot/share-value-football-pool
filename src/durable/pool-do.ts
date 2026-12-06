@@ -384,7 +384,7 @@ export class PoolDO {
       if (canonicalSuperBowl.event_id === null || String(canonicalSuperBowl.event_id) !== command.eventId) throw new Error("SUPER_BOWL_NOT_CANONICAL");
       const confirmedAt = now();
       sql.exec("UPDATE season_super_bowl SET confirmed_at = COALESCE(confirmed_at, ?) WHERE season_id = ?", confirmedAt, command.seasonId);
-      // Confirmation, not a wager leg, arms bounded provider reconciliation for this season-level event.
+      // Preserve reconciliation for acknowledgments received before the discovery alarm runs again.
       sql.exec("INSERT OR IGNORE INTO event_reconciliation (event_id, event_starts_at, phase, attempts, error_attempts, next_attempt_at) VALUES (?, ?, 'open', 0, 0, ?)", command.eventId, canonicalSuperBowl.event_starts_at ?? confirmedAt, confirmedAt);
       return { commandVersion: this.bumpVersion(sql) };
     }

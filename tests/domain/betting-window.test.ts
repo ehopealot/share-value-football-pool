@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { assertBettingOpen, bettingOpensAt, isBettingOpen, nextWeekStart, weekStartOf } from "../../src/domain/betting-week";
+import { assertBettingOpen, bettingOpensAt, isBettingOpen, nextWeekStart, superBowlCloseAt, weekStartOf } from "../../src/domain/betting-week";
 
 describe("Tuesday Pacific betting window", () => {
+  it("schedules Super Bowl Sunday closure for Tuesday at 10am Pacific", () => {
+    expect(new Date(superBowlCloseAt(new Date("2027-02-14T23:30:00Z"))).toISOString()).toBe("2027-02-16T18:00:00.000Z");
+  });
   it.each([
     ["2026-09-01T04:00:00.000Z", true], // Midnight Eastern is still Monday in Pacific.
     ["2026-09-01T06:59:59.999Z", true], // Monday 23:59:59 PDT

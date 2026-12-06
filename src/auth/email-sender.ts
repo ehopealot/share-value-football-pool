@@ -94,7 +94,7 @@ export function createResendPoolNotifier(options: ResendEmailSenderOptions): Poo
       }, message.idempotencyKey);
     },
     async notifySeasonClosureReminder(message) {
-      const instruction = "Use season administration to acknowledge this is the season's Super Bowl. After acknowledgment, the season will close automatically once the game is final and all wagers are resolved.";
+      const instruction = "No action is required. The season closes automatically the Tuesday after the Super Bowl at 10:00 a.m. PT, or later if the final score or wager results are still pending.";
       const navigationOnly = "This link opens the authenticated admin page and does not take action by itself.";
       await sendResend(options, message.to, {
         subject: `End ${message.seasonLabel} after the Super Bowl — ${message.poolName}`,
