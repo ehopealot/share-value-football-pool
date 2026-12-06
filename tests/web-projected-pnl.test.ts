@@ -13,6 +13,13 @@ it("projects multiple open legs but requires the latest kickoff to be open", () 
   expect(projectedMicros({ ...wager, legs: [{ ...wager.legs![0]!, grade: "win" }, wager.legs![1]!] }, scores)).toBeUndefined();
   expect(projectedMicros({ ...wager, hiddenLegCount: 1 }, scores)).toBeUndefined();
 });
+it.each(["parlay", "teaser"] as const)("projects an early %s loss without needing the remaining scores", type => {
+  const ticket = { ...wager, type, legs: wager.legs!.map(leg => ({ ...leg, market: "spread", adjustedLine: "3" })) };
+  const losing = new Map([["a", { home: 0, away: 7 }]]);
+  expect(projectedMicros(ticket, losing)).toBe(-1000000n);
+  expect(projectedMicros({ ...ticket, legs: [ticket.legs[1]!], hiddenLegCount: 1 }, losing)).toBe(-1000000n);
+  expect(projectedMicros(ticket, new Map([["a", winning]]))).toBeUndefined();
+});
 it("preserves graded legs and distinguishes refunds from missing scores", () => {
   const single = { ...wager, type: "straight" as const, legs: [wager.legs![0]!] };
   expect(projectedMicros(single, new Map())).toBeUndefined();
