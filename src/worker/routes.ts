@@ -192,6 +192,16 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
   app.get("/api/p/:slug/view", read("ReadPoolView"));
   app.get("/api/p/:slug/standings", read("ReadStandings"));
   app.get("/api/p/:slug/activity", read("ReadActivity"));
+  app.get("/api/p/:slug/scores", (c) => memberRead(c, async (user) => {
+    const slug = c.req.param("slug");
+    if (!slug) return jsonError(c, "INVALID_REQUEST");
+    ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
+    const now = new Date();
+    // Final scores bridge the interval between provider finalization and ticket settlement.
+    const { results } = await dependencies.db.prepare("SELECT id AS eventId, home_score AS home, away_score AS away FROM sports_event WHERE omitted_at IS NULL AND status IN ('in_progress', 'final') AND starts_at BETWEEN ? AND ? AND home_score IS NOT NULL AND away_score IS NOT NULL")
+      .bind(new Date(now.getTime() - 7 * 86400_000).toISOString(), now.toISOString()).all();
+    return c.json(results);
+  }));
   app.get("/api/p/:slug/wagers", read("ReadMyWagers"));
   app.get("/api/p/:slug/history/:seasonId", read("ReadSeasonHistory"));
   app.get("/api/p/:slug/export", (c) => memberRead(c, async (user) => c.json(auditExportResponse.parse(await router.send(c.req.param("slug"), { type: "ReadAuditExport", commandId: crypto.randomUUID(), actorId: user.id })))));
