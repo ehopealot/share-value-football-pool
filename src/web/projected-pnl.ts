@@ -12,9 +12,7 @@ export const emptyScores: Scores = new Map();
 
 export function projectedMicros(wager: Wager, scores: Scores): bigint | undefined {
   const legs = wager.legs;
-  if (wager.status !== "open" || wager.hiddenLegCount || !legs?.length || !wager.riskMicros) return;
-  const lastStart = Math.max(...legs.map(leg => Date.parse(leg.eventStartsAt)));
-  if (!legs.some(leg => Date.parse(leg.eventStartsAt) === lastStart && !leg.grade && scores.has(leg.eventId))) return;
+  if (wager.status !== "open" || !legs?.length || !wager.riskMicros) return;
   try {
     const grades = legs.map((leg): LegGrade => {
       if (leg.grade) return ["win", "loss", "push", "void"].includes(leg.grade) ? leg.grade as LegGrade : "pending";
@@ -24,8 +22,11 @@ export function projectedMicros(wager: Wager, scores: Scores): bigint | undefine
       return gradeLeg({ market: leg.market, selection: leg.selection, ...(line === undefined ? {} : { line: Number(line) }) } as TeaserLeg, { ...score, status: "final" });
     });
     const risk = BigInt(wager.riskMicros);
-    if (grades.includes("loss")) return -risk;
-    if (grades.includes("pending")) return;
+    if (wager.type !== "straight" && grades.includes("loss")) return -risk;
+    if (wager.hiddenLegCount || grades.includes("pending")) return;
+    const lastStart = Math.max(...legs.map(leg => Date.parse(leg.eventStartsAt)));
+    if (!legs.some(leg => Date.parse(leg.eventStartsAt) === lastStart && !leg.grade && scores.has(leg.eventId))) return;
+    if (grades[0] === "loss") return -risk;
     const result = wager.type === "teaser" ? gradeTeaser(grades, Number(legs[0]!.teaserAdjustment) as TeaserPoints)
       : wager.type === "parlay" ? (!wager.rulesetVersion || wager.rulesetVersion === PARLAY_RULESET_ID) ? gradeParlay(grades, legs as ParlayLeg[]) : undefined
       : { outcome: grades[0] === "win" ? "win" : "refund", odds: wager.acceptedOdds };
