@@ -298,6 +298,12 @@ button.wager-stake-button:hover, button.wager-stake-button:hover .activity-stake
 /* Mobile Games board prioritizes compact tappable prices over repeated team names. */
 /* ESPN matchup facts use the odds board's compact, information-first visual language. */
 .matchup-details { display: grid; gap: var(--space-1); }
+@media (max-width: 600px) {
+  .activity-table:has(th[data-projected]) { min-width: 28rem; }
+  .activity-table:has(th[data-projected]) .activity-pnl-column { width: 4.75rem; }
+  .activity-table th[data-projected] { white-space: nowrap; }
+}
+
 /* Grid children must shrink so wide tables scroll inside .table-scroll at the page's width, exactly like Activity. */
 .matchup-details > * { min-width: 0; }
 .matchup-details-header { margin-bottom: var(--space-2); }
