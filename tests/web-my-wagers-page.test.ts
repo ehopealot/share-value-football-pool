@@ -11,7 +11,7 @@ describe("My wagers page", () => {
     expect(source).toMatch(/orderWagers\(selectedWagers\.filter\(\(w\) => w\.status !== "open"\)\)/);
     expect(source).toContain('<h2 className="activity-member-ribbon">{title}{projected && rows.length > 0 && <small');
     expect(source).toContain('<table className="activity-table" aria-label={title}><colgroup><col className="activity-start-column"/><col className="activity-wager-column"/><col className="activity-staked-column"/><col className="activity-payout-column"/><col className="activity-pnl-column"/></colgroup>');
-    expect(source).toContain('<th>Start</th><th>Wager</th><th>Staked</th><th>Payout</th><th>{projected ? "Proj. P&L" : "P&L"}</th>');
+    expect(source).toContain('<th>Start</th><th>Wager</th><th>Staked</th><th>Payout</th><th data-projected={projected || undefined}>{projected ? "Proj. P&L" : "P&L"}</th>');
     expect(source).toContain('displayWagerStartTimes(wager)');
     expect(source).toContain('sortWagerLegsByStartTime(wager.legs)');
     expect(source).toContain('import { WagerLine } from "../components/WagerLine"');
