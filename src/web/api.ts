@@ -1,5 +1,5 @@
 import { auditExportResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, ReadPoolView, ReadStandings, ReadActivity, ReadMyWagers, ReadSeasonHistory, ReadMessageBoardResponse, MessageBoardMutationResponse, MessageBoardPostResponse, shareOrderQuoteSnapshot, straightWagerQuoteSnapshot, teaserWagerQuoteSnapshot, parlayWagerQuoteSnapshot, straightWagerPlacementRequest, teaserWagerPlacementRequest, parlayWagerPlacementRequest, straightWagerQuoteRequest, teaserWagerQuoteRequest, parlayWagerQuoteRequest, shareOrderQuoteRequest, executeShareOrderRequest, type AuditExportResponse, type OddsBoardResponse as OddsBoardResponseType, type EspnMatchupResponse as EspnMatchupResponseType, type EspnBoxScoreResponse as EspnBoxScoreResponseType, type PoolExposureResponse as PoolExposureResponseType, type ReadPoolView as ReadPoolViewType, type ReadStandings as ReadStandingsType, type ReadActivity as ReadActivityType, type ReadMyWagers as ReadMyWagersType, type ReadSeasonHistory as ReadSeasonHistoryType } from "../contracts/http";
-import type { z } from "zod";
+import { z } from "zod";
 import { BETTING_CLOSED_MESSAGE } from "../domain/betting-week";
 
 export class ApiError extends Error {
@@ -235,7 +235,9 @@ const REQUEST_TIMEOUT_MS = 5_000;
 /** A withheld completed quote or placement must return control to its retry state. */
 const boundedJson = <T>(path: string, init?: RequestInit) => json<T>(path, { ...init, signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 
+const scoreRows = z.array(z.object({ eventId: z.string(), home: z.string().regex(/^\d+$/), away: z.string().regex(/^\d+$/) }));
 export const api = {
+  scores: async (slug: string) => new Map(scoreRows.parse(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/scores`)).map(row => [row.eventId, { home: Number(row.home), away: Number(row.away) }])),
   session: async (): Promise<Session> => (await json<Session | null>("/api/auth/get-session", { method: "GET", headers: {} })) ?? {},
   memberships: () => json<{ memberships: Membership[] }>("/api/pools", { method: "GET", headers: {} }),
   opsSummary: () => json<OpsSummary>("/ops/api/summary", { method: "GET", headers: {} }),
