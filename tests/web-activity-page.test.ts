@@ -54,7 +54,7 @@ describe("Activity page", () => {
     expect(source).toContain('activityWagerPerformanceClass');
     expect(source).toContain('<td className={activityWagerPerformanceClass(wager)}>{formatActivityWagerPerformance(wager)}</td>');
     expect(source).toContain('const performance = formatActivityPerformance(member.performanceMicros);');
-    expect(source).toContain('{title ?? member.memberDisplayName}<small>{performance}</small>');
+    expect(source).toContain('{title ?? member.memberDisplayName}{!scores && <small>{performance}</small>}');
   });
 
   it("orders the compact mobile branch by kickoff anchor without relying on caller ordering", () => {
