@@ -9,7 +9,7 @@ import { displayWagerDateLabel, displayWagerStartTimeOnly, displayWagerStartTime
 import { useCompactWagerViewport } from "../mobile-viewport";
 import { WagerLine } from "../components/WagerLine";
 import { useLiveScores } from "../use-live-scores";
-import { emptyScores, projectedMicros, formatProjection, type Scores } from "../projected-pnl";
+import { emptyScores, projectedMicros, projectionSummary, formatProjection, type Scores } from "../projected-pnl";
 import { hasConfirmedLiveGame } from "../live-game-state";
 import { WagerStake as Staked } from "../components/WagerStake";
 import { MatchupHint, MatchupLegLink } from "../components/MatchupLegLink";
@@ -37,8 +37,8 @@ export function MemberActivitySection({ member, title, slug = "", scores }: { sc
   const compact = useCompactWagerViewport();
   // The mobile branch groups by kickoff-day anchor, so the section never relies on caller ordering.
   const wagers = compact ? sortWagersByAnchorTime(member.wagers) : sortWagersByStartTime(member.wagers);
-  const performance = formatActivityPerformance(member.performanceMicros);
-  return <section className="activity-member-section"><h3 className="activity-member-ribbon">{title ?? member.memberDisplayName}{!scores && <small>{performance}</small>}</h3><div className="table-scroll" tabIndex={0}><table className="activity-table"><colgroup><col className="activity-start-column"/><col className="activity-wager-column"/><col className="activity-staked-column"/><col className="activity-pnl-column"/></colgroup><thead><tr><th>Start</th><th>Wager</th><th>Staked</th><th data-projected={scores ? true : undefined}>{scores ? "Proj. P&L" : "P&L"}</th></tr></thead><tbody>{wagers.flatMap((wager, index) => { const date = displayWagerDateLabel(wager); const showDate = index === 0 || date !== displayWagerDateLabel(wagers[index - 1]!); return [...(showDate ? [<tr className="wager-date-row" key={`${wager.wagerId}:date`}><th colSpan={4}>{date}</th></tr>] : []), <WagerRows key={wager.wagerId} wager={wager} slug={slug} scores={scores}/>]; })}</tbody></table></div></section>;
+  const performance = scores ? projectionSummary(wagers.map(wager => projectedMicros(wager, scores))) : formatActivityPerformance(member.performanceMicros);
+  return <section className="activity-member-section"><h3 className="activity-member-ribbon">{title ?? member.memberDisplayName}<small title={scores ? "Sum of bets with a current projection" : undefined}>{performance}</small></h3><div className="table-scroll" tabIndex={0}><table className="activity-table"><colgroup><col className="activity-start-column"/><col className="activity-wager-column"/><col className="activity-staked-column"/><col className="activity-pnl-column"/></colgroup><thead><tr><th>Start</th><th>Wager</th><th>Staked</th><th data-projected={scores ? true : undefined}>{scores ? "Proj. P&L" : "P&L"}</th></tr></thead><tbody>{wagers.flatMap((wager, index) => { const date = displayWagerDateLabel(wager); const showDate = index === 0 || date !== displayWagerDateLabel(wagers[index - 1]!); return [...(showDate ? [<tr className="wager-date-row" key={`${wager.wagerId}:date`}><th colSpan={4}>{date}</th></tr>] : []), <WagerRows key={wager.wagerId} wager={wager} slug={slug} scores={scores}/>]; })}</tbody></table></div></section>;
 }
 
 export function DayActivitySection({ day, memberProfilePath, slug = "" }: { day: ReturnType<typeof groupActivityDaysForWeek>[number]; memberProfilePath: (memberId: string) => string; slug?: string }) {

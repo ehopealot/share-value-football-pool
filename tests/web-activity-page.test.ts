@@ -53,8 +53,7 @@ describe("Activity page", () => {
   it("colors wager P&L by result and includes the weekly member summary", () => {
     expect(source).toContain('activityWagerPerformanceClass');
     expect(source).toContain('<td className={activityWagerPerformanceClass(wager)}>{formatActivityWagerPerformance(wager)}</td>');
-    expect(source).toContain('const performance = formatActivityPerformance(member.performanceMicros);');
-    expect(source).toContain('{title ?? member.memberDisplayName}{!scores && <small>{performance}</small>}');
+    expect(source).toContain('formatActivityPerformance(member.performanceMicros)');
   });
 
   it("orders the compact mobile branch by kickoff anchor without relying on caller ordering", () => {

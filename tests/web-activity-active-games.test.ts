@@ -87,11 +87,11 @@ describe("Activity and Live games views", () => {
     expect(html).not.toContain("Active games only");
   });
 
-  it("shows the projected P&L column without a weekly total in the Live member ribbon", () => {
+  it("shows a projected summary rather than the weekly total in the Live member ribbon", () => {
     hooks.values[0] = { commandVersion: "1", activity: { orders: [], wagers: [mixed, fixtures[1], wager("loss", { status: "lost", performanceMicros: "-500000000", legs: [leg("Loss", undefined, "loss")] })] } };
     const html = renderToStaticMarkup(renderLiveGamesPage());
     expect(html).toContain("Proj. P&amp;L");
-    expect(html).toMatch(/Member(?:<\/a>)?<\/h3>/);
+    expect(html).toContain('Projected —</small></h3>');
     expect(html).not.toContain("+0.00 shares");
   });
 
