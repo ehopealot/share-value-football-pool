@@ -33,10 +33,9 @@ function shapeWagersWithPolicy(sql: SqlStorage, viewerId: string, now: Date, own
   // Only the ownerOnly branch powers My Wagers and excludes every other member's ticket.
   const conditions = [ownerOnly ? "owner_id = ?" : undefined, seasonId ? "season_id = ?" : undefined].filter((condition): condition is string => Boolean(condition));
   const query = `SELECT wager.id, wager.season_id, wager.owner_id, member.display_name AS owner_display_name, wager.type, wager.risk_micros, wager.accepted_odds, wager.status, wager.ruleset_version, wager.confirmed_at, (SELECT MIN(event_starts_at) FROM wager_leg WHERE wager_id = wager.id) AS activity_week_start FROM wager JOIN member ON member.user_id = wager.owner_id${conditions.length ? ` WHERE ${conditions.join(" AND ")}` : ""} ORDER BY wager.confirmed_at, wager.rowid`;
-  const wagers = [...sql.exec<Row>(query, ...(ownerOnly ? [viewerId] : []), ...(seasonId ? [seasonId] : []))].map((wager) => {
+  const tickets = [...sql.exec<Row>(query, ...(ownerOnly ? [viewerId] : []), ...(seasonId ? [seasonId] : []))];
+  const wagers = Array.from(withWagerDetails(sql, tickets), ({ wager, legs, settlement }) => {
     const ownsTicket = String(wager.owner_id) === viewerId;
-    // Count persisted legs before filtering so Activity can disclose only how many remain hidden.
-    const legs = [...sql.exec<Row>("SELECT event_id, league, canonical_book, retrieved_at, policy_version, offer_version, market, selection, original_line, original_odds, teaser_adjustment, adjusted_line, event_starts_at, wager_leg_snapshot.home_team AS home_team, wager_leg_snapshot.away_team AS away_team, grade, result_version, home_score, away_score FROM wager_leg LEFT JOIN wager_leg_snapshot ON wager_leg_snapshot.wager_leg_id = wager_leg.id WHERE wager_id = ? ORDER BY id", wager.id)];
     // Price from the entire accepted composition, before privacy filtering or settlement.
     const pricingLegs = legs.map((leg) => ({ eventId: String(leg.event_id), market: String(leg.market) as "spread" | "total" | "moneyline", originalOdds: Number(leg.original_odds) }));
     const revealed = legs
@@ -47,7 +46,6 @@ function shapeWagersWithPolicy(sql: SqlStorage, viewerId: string, now: Date, own
         return { eventId: String(leg.event_id), league: String(leg.league), canonicalBook: String(leg.canonical_book), retrievedAt: String(leg.retrieved_at), policyVersion: String(leg.policy_version), offerVersion: String(leg.offer_version), market: String(leg.market), selection: String(leg.selection), originalLine: leg.original_line === null ? undefined : String(leg.original_line), originalOdds: Number(leg.original_odds), ...(wager.type === "straight" ? { placementOdds: 100 } : wager.type === "parlay" ? { placementOdds: effectiveLegOdds({ eventId: String(leg.event_id), market: String(leg.market) as "spread" | "total" | "moneyline", originalOdds: Number(leg.original_odds) }, pricingLegs) } : {}), teaserAdjustment: leg.teaser_adjustment === null ? undefined : String(leg.teaser_adjustment), adjustedLine: leg.adjusted_line === null ? undefined : String(leg.adjusted_line), eventStartsAt: String(leg.event_starts_at), ...(leg.home_team === null ? {} : { homeTeam: String(leg.home_team), awayTeam: String(leg.away_team) }), grade, resultVersion: leg.result_version === null ? undefined : String(leg.result_version), ...scores };
       });
     const hiddenLegCount = includeHiddenLegCount && !ownsTicket ? legs.length - revealed.length : 0;
-    const settlement = firstSettlement(sql, String(wager.id));
     const performanceMicros = settlement?.outcome === "won" ? settlement.profitMicros : settlement?.outcome === "lost" ? (-BigInt(String(wager.risk_micros))).toString() : "0";
     const termsAreVisible = ownsTicket || (exposeStartedTerms && (revealed.length > 0 || settlement !== undefined));
     return redactRecursively({ wagerId: String(wager.id), seasonId: String(wager.season_id), memberId: String(wager.owner_id), memberDisplayName: String(wager.owner_display_name), type: String(wager.type), status: String(wager.status), confirmedAt: String(wager.confirmed_at), weekStart: weekStartOf(new Date(String(wager.activity_week_start))).toISOString(), performanceMicros, ...(termsAreVisible ? { riskMicros: String(wager.risk_micros), acceptedOdds: Number(wager.accepted_odds) } : {}), ...(ownsTicket ? { rulesetVersion: String(wager.ruleset_version), ...(settlement ?? {}) } : {}), ...(revealed.length ? { legs: revealed } : {}), ...(hiddenLegCount > 0 ? { hiddenLegCount } : {}) });
@@ -55,8 +53,27 @@ function shapeWagersWithPolicy(sql: SqlStorage, viewerId: string, now: Date, own
   return { wagers };
 }
 
-function firstSettlement(sql: SqlStorage, wagerId: string) {
-  const row = [...sql.exec<Row>("SELECT s.outcome, s.return_micros, s.profit_micros, s.settled_odds, s.created_at FROM settlement s WHERE s.wager_id = ? AND s.outcome <> 'reversal' AND NOT EXISTS (SELECT 1 FROM settlement reversal WHERE reversal.reversal_of = s.id) ORDER BY s.created_at DESC LIMIT 1", wagerId)][0];
+// Bound SQL parameters and temporary leg storage while preserving the ticket query's order and scope.
+function* withWagerDetails(sql: SqlStorage, tickets: Row[]) {
+  const batchSize = 100;
+  for (let start = 0; start < tickets.length; start += batchSize) {
+    const batch = tickets.slice(start, start + batchSize);
+    const ids = batch.map(ticket => ticket.id);
+    const params = ids.map(() => "?").join(",");
+    const legsByTicket = new Map<SqlStorageValue, Row[]>();
+    for (const leg of sql.exec<Row>(`SELECT wager_id, event_id, league, canonical_book, retrieved_at, policy_version, offer_version, market, selection, original_line, original_odds, teaser_adjustment, adjusted_line, event_starts_at, wager_leg_snapshot.home_team, wager_leg_snapshot.away_team, grade, result_version, home_score, away_score FROM wager_leg LEFT JOIN wager_leg_snapshot ON wager_leg_snapshot.wager_leg_id = wager_leg.id WHERE wager_id IN (${params}) ORDER BY wager_id, wager_leg.id`, ...ids)) {
+      const legs = legsByTicket.get(leg.wager_id);
+      if (legs) legs.push(leg); else legsByTicket.set(leg.wager_id, [leg]);
+    }
+    const settlements = new Map<SqlStorageValue, Row>();
+    for (const row of sql.exec<Row>(`SELECT s.wager_id, s.outcome, s.return_micros, s.profit_micros, s.settled_odds, s.created_at FROM settlement s WHERE s.wager_id IN (${params}) AND s.outcome <> 'reversal' AND NOT EXISTS (SELECT 1 FROM settlement reversal WHERE reversal.reversal_of = s.id) ORDER BY s.wager_id, s.created_at DESC`, ...ids)) {
+      if (!settlements.has(row.wager_id)) settlements.set(row.wager_id, row);
+    }
+    for (const wager of batch) yield { wager, legs: legsByTicket.get(wager.id) ?? [], settlement: shapeSettlement(settlements.get(wager.id)) };
+  }
+}
+
+function shapeSettlement(row: Row | undefined) {
   // Settlement rows keep the internal win/loss/refund vocabulary; member reads publish won/lost/refunded.
   const outcome = { win: "won", loss: "lost", refund: "refunded" }[String(row?.outcome)] as "won" | "lost" | "refunded";
   return row ? { outcome, returnMicros: String(row.return_micros), profitMicros: String(row.profit_micros), settledOdds: row.settled_odds === null ? null : Number(row.settled_odds), settledAt: String(row.created_at) } : undefined;
