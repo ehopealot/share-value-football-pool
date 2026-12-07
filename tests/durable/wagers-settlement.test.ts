@@ -825,7 +825,7 @@ describe("PoolDO wagers and settlement", () => {
     const wagerDue = new Date(String((await reconciliation(slug, wagerEvent)).next_attempt_at)).getTime();
     await runInDurableObject(stub, async (_instance, state) => runSettlementAlarm(state, bindings.DB, { getFinalResults: async () => [final(wagerEvent, "provider-1", 24, 17)] }, wagerDue));
     await bindings.DB.prepare("UPDATE sports_event SET status = 'final', home_score = '24', away_score = '17', correction_version = '1' WHERE provider_event_id = 'closed-super-event'").run();
-    const superDue = new Date(String((await reconciliation(slug, "closed-super-event")).next_attempt_at)).getTime();
+    const superDue = Date.parse(superStartsAt) + 8 * 86400_000;
     await runInDurableObject(stub, async (_instance, state) => runSettlementAlarm(state, bindings.DB, undefined, superDue));
     expect(await storage(slug, (state) => [...state.storage.sql.exec("SELECT state, close_reason FROM season WHERE id = 's1'")][0])).toEqual({ state: "closed", close_reason: "super_bowl_final" });
     const closedHistory = await direct(slug, { type: "ReadSeasonHistory", commandId: "closed-super-history", actorId: "member", seasonId: "s1" });
@@ -852,10 +852,12 @@ describe("PoolDO wagers and settlement", () => {
     expect(await historyBytes()).toBe(beforeHistory);
   }, 90_000);
 
-  it("discovers and reconciles the confirmed Super Bowl at season level without a Super Bowl wager", async () => {
+  it("closes at the Tuesday window without commissioner confirmation or a Super Bowl wager", async () => {
     const slug = await fundedPool();
     await send(slug, { type: "PlaceStraightWager", commandId: "place-ordinary", actorId: "member", wagerId: "ordinary", seasonId: "s1", riskMicros: "1000000", acceptedOdds: 100, rulesetVersion: "SHARE_POOL_2026_V1", leg: leg("ordinary-event") });
-    const superStartsAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const superStartsAt = new Date(Date.now() + 14 * 86400_000).toISOString();
+    const { superBowlCloseAt } = await import("../../src/domain/betting-week");
+    const closeAt = superBowlCloseAt(new Date(superStartsAt));
     await bindings.DB.prepare("INSERT OR REPLACE INTO sports_event (id, provider_event_id, league, home_team, away_team, starts_at, status, home_score, away_score, correction_version, event_name, postseason) VALUES (?, ?, 'nfl', 'AFC', 'NFC', ?, 'scheduled', NULL, NULL, '0', 'Super Bowl LX', 1)").bind(`super-${slug}`, "super-event", superStartsAt).run();
 
     await runDurableObjectAlarm(bindings.POOL_DO.get(bindings.POOL_DO.idFromName(slug)));
@@ -864,12 +866,10 @@ describe("PoolDO wagers and settlement", () => {
       superWagerLegs: [...state.storage.sql.exec("SELECT COUNT(*) AS count FROM wager_leg WHERE event_id = 'super-event'")][0]
     }))).toEqual({ candidate: { event_id: "super-event", provider_event_name: "Super Bowl LX", confirmed_at: null }, superWagerLegs: { count: 0 } });
     expect((await send(slug, { type: "ConfirmSuperBowl", commandId: "wrong-confirm", actorId: "owner", seasonId: "s1", eventId: "forged-event" })).code).toBe("SUPER_BOWL_NOT_CANONICAL");
-    expect(await send(slug, { type: "ConfirmSuperBowl", commandId: "confirm", actorId: "owner", seasonId: "s1", eventId: "super-event" })).toMatchObject({ commandVersion: expect.any(String) });
-    const confirmedLifecycle = await reconciliation(slug, "super-event");
-    expect(new Date(String(confirmedLifecycle.next_attempt_at)).getTime()).toBeLessThanOrEqual(Date.now() + 2_000);
+    const lifecycle = await reconciliation(slug, "super-event");
 
     await bindings.DB.prepare("UPDATE sports_event SET status = 'final', home_score = '24', away_score = '17', correction_version = '1' WHERE provider_event_id = 'super-event'").run();
-    const firstFinalAt = new Date(String(confirmedLifecycle.next_attempt_at)).getTime();
+    const firstFinalAt = new Date(String(lifecycle.next_attempt_at)).getTime();
     await runInDurableObject(bindings.POOL_DO.get(bindings.POOL_DO.idFromName(slug)), async (_instance, state) => runSettlementAlarm(state, bindings.DB, undefined, firstFinalAt));
     expect(await storage(slug, (state) => ({
       season: [...state.storage.sql.exec("SELECT state FROM season WHERE id = 's1'")][0],
@@ -887,12 +887,15 @@ describe("PoolDO wagers and settlement", () => {
     }))).toEqual({ season: { state: "active" }, snapshot: { correction_version: "2" }, lifecycle: { phase: "final_24" } });
 
     expect(await send(slug, { type: "VoidWager", commandId: "void-ordinary", actorId: "owner", wagerId: "ordinary", reason: "Official cancellation" })).toMatchObject({ commandVersion: expect.any(String) });
+    const stub = bindings.POOL_DO.get(bindings.POOL_DO.idFromName(slug));
+    expect(await runInDurableObject(stub, async (_instance, state) => runSettlementAlarm(state, bindings.DB, undefined, closeAt - 1))).toBe(closeAt);
+    expect(await storage(slug, state => [...state.storage.sql.exec("SELECT state FROM season WHERE id = 's1'")][0]?.state)).toBe("active");
+    await runInDurableObject(stub, async (_instance, state) => runSettlementAlarm(state, bindings.DB, undefined, closeAt));
     expect(await storage(slug, (state) => ({ season: [...state.storage.sql.exec("SELECT state, close_reason FROM season WHERE id = 's1'")][0], closures: [...state.storage.sql.exec("SELECT COUNT(*) AS count FROM outbox WHERE event_type = 'SeasonClosed'")][0] }))).toEqual({ season: { state: "closed", close_reason: "super_bowl_final" }, closures: { count: 1 } });
     const noWagerHistory = await direct(slug, { type: "ReadSeasonHistory", commandId: "no-wager-history", actorId: "member", seasonId: "s1" });
     expect((noWagerHistory.eventResults as any[]).map(({ eventId, result }) => ({ eventId, correctionVersion: result.correctionVersion }))).toEqual([{ eventId: "super-event", correctionVersion: "2" }]);
 
-    const final24At = new Date(String((await reconciliation(slug, "super-event")).next_attempt_at)).getTime();
-    await runInDurableObject(bindings.POOL_DO.get(bindings.POOL_DO.idFromName(slug)), async (_instance, state) => runSettlementAlarm(state, bindings.DB, undefined, final24At));
+    await runInDurableObject(stub, async (_instance, state) => runSettlementAlarm(state, bindings.DB, undefined, closeAt + 1));
     expect(await reconciliation(slug, "super-event")).toMatchObject({ phase: "complete", next_attempt_at: null });
     expect(await storage(slug, (state) => [...state.storage.sql.exec("SELECT COUNT(*) AS count FROM outbox WHERE event_type = 'SeasonClosed'")][0])).toEqual({ count: 1 });
   }, 90_000);
