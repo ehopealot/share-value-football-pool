@@ -49,7 +49,8 @@ describe("member profile page", () => {
 
   it("splits the selected week into In process and Settled sections built from Activity tables", () => {
     expect(page).toContain("splitProfileWeekWagers(");
-    expect(page).toContain('title="In process"');
+    expect(page).toContain('useLiveScores(slug, member.wagers)');
+    expect(page).toContain('title="In process" slug={slug} scores={snapshot?.scores ?? emptyScores}');
     expect(page).toContain('title="Settled"');
   });
 
@@ -89,8 +90,9 @@ describe("member profile page", () => {
   });
 
   it("uses section titles in place of member names on profile wager ribbons", () => {
-    const html = render(createElement(MemoryRouter, {}, createElement(MemberActivitySection, { member: { memberId: "member-1", memberDisplayName: "Bruin", performanceMicros: "0", wagers: [] }, title: "In process" })));
-    expect(html).toContain('<h3 class="activity-member-ribbon">In process<small>+0.00 shares</small></h3>');
+    const html = render(createElement(MemoryRouter, {}, createElement(MemberActivitySection, { member: { memberId: "member-1", memberDisplayName: "Bruin", performanceMicros: "0", wagers: [] }, title: "In process", scores: new Map() })));
+    expect(html).toContain('Projected —</small></h3>');
+    expect(html).toContain('Proj. P&amp;L');
     expect(html).not.toContain("Bruin");
   });
 
