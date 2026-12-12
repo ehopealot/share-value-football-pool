@@ -265,7 +265,8 @@ export class PoolDO {
         ? { membership: "joinable", poolName: String(first(sql, "SELECT name FROM pool LIMIT 1")!.name), signupsOpen: true }
         : { membership: "closed", signupsOpen: false };
       if (member.status !== "active") throw new Error("SUSPENDED");
-      return { commandVersion: String(pool.command_version), membership: "member" };
+      const offseason = !pool.active_season_id && first(sql, "SELECT id FROM season WHERE state = 'closed' LIMIT 1");
+      return { commandVersion: String(pool.command_version), membership: "member", ...(offseason ? { offseason: true } : {}) };
     }
     if (!member || member.status !== "active") throw new Error("FORBIDDEN");
     if (command.type === "ReadPoolView") return this.readPool(sql, command.actorId, String(pool.command_version), pool.active_season_id);
@@ -276,6 +277,10 @@ export class PoolDO {
     }
     if (command.type === "ReplyToMessageBoardPost") return this.replyToMessageBoardPost(sql, command);
     if (command.type === "ReadStandings") {
+      if (!pool.active_season_id) {
+        const closed = first(sql, "SELECT id FROM season WHERE state = 'closed' ORDER BY closed_at DESC, id ASC LIMIT 1");
+        if (closed) return { commandVersion: String(pool.command_version), closedSeasonId: String(closed.id), standings: this.standings(sql, closed.id), weeklyChanges: [] };
+      }
       const standings = this.standings(sql, pool.active_season_id);
       return { commandVersion: String(pool.command_version), standings, weeklyChanges: this.standingWeeklyChanges(sql, pool.active_season_id, standings, this.authoritativeTime()) };
     }
@@ -673,8 +678,8 @@ export class PoolDO {
     const summary = (season: Row | undefined) => !season ? null : ({ id: String(season.id), label: String(season.label), rulesetVersion: String(season.ruleset_version), state: String(season.state), createdAt: String(season.created_at), openedAt: season.opened_at === null ? null : String(season.opened_at), closedAt: season.closed_at === null ? null : String(season.closed_at), defaultOrderMode: season.default_mode === null ? null : String(season.default_mode), defaultOrderAmountMicros: season.default_amount_micros === null ? null : String(season.default_amount_micros), floatMicros: String(season.float_micros), notionalValueMicros: String(season.notional_micros), superBowlCandidate: (() => { const candidate = first(sql, "SELECT event_id, provider_event_name, confirmed_at FROM season_super_bowl WHERE season_id = ?", season.id); return candidate ? { eventId: String(candidate.event_id), providerEventName: String(candidate.provider_event_name), confirmedAt: candidate.confirmed_at === null ? null : String(candidate.confirmed_at) } : null; })(), ...(String(season.state) === "closed" ? { closeReason: season.close_reason === null ? null : String(season.close_reason) } : {}) });
     const active = activeSeasonId === null || activeSeasonId === undefined ? undefined : first(sql, "SELECT * FROM season WHERE id = ? AND state = 'active'", activeSeasonId);
     const draft = first(sql, "SELECT * FROM season WHERE state = 'draft' ORDER BY created_at ASC, id ASC LIMIT 1");
-    const closed = first(sql, "SELECT * FROM season WHERE state = 'closed' ORDER BY closed_at DESC, id ASC LIMIT 1");
-    const lifecycleIds = [active, draft, closed].filter((season): season is Row => Boolean(season)).map((season) => String(season.id));
+    const archives = [...sql.exec<Row>("SELECT * FROM season WHERE state = 'closed' ORDER BY closed_at DESC, id ASC")];
+    const lifecycleIds = [active, draft, archives[0]].filter((season): season is Row => Boolean(season)).map((season) => String(season.id));
     const seasonBalances = lifecycleIds.map((seasonId) => {
       const account = first(sql, "SELECT available_micros, locked_micros FROM share_account WHERE season_id = ? AND member_id = ?", seasonId, actorId);
       return { seasonId, availableMicros: account ? String(account.available_micros) : "0", lockedMicros: account ? String(account.locked_micros) : "0" };
@@ -685,6 +690,6 @@ export class PoolDO {
     const boardRead = first(sql, "SELECT last_read_at FROM message_board_read WHERE member_id = ?", actorId);
     const hasUnreadBoard = latestBoardActivity?.activity_at !== null && latestBoardActivity?.activity_at !== undefined
       && (boardRead?.last_read_at === null || boardRead?.last_read_at === undefined || String(latestBoardActivity.activity_at) > String(boardRead.last_read_at));
-    return { commandVersion, pool: { poolId: String(pool.id), slug: String(pool.slug), name: String(pool.name), commissionerId: String(pool.commissioner_id), signupsOpen: Boolean(pool.signups_open), maxSideBetMicros: String(pool.max_side_bet_micros), commissionerNotice: pool.commissioner_notice === null || pool.commissioner_notice === undefined ? null : String(pool.commissioner_notice), commissionerRules: pool.commissioner_rules === null || pool.commissioner_rules === undefined ? null : String(pool.commissioner_rules) }, activeSeason: summary(active), nextDraftSeason: summary(draft), latestClosedSeason: summary(closed), currentMember: { memberId: actorId, role: currentRole, seasonBalances, hasUnreadBoard }, members, commissioner: currentRole === "commissioner" ? { seasonOrders } : null };
+    return { commandVersion, pool: { poolId: String(pool.id), slug: String(pool.slug), name: String(pool.name), commissionerId: String(pool.commissioner_id), signupsOpen: Boolean(pool.signups_open), maxSideBetMicros: String(pool.max_side_bet_micros), commissionerNotice: pool.commissioner_notice === null || pool.commissioner_notice === undefined ? null : String(pool.commissioner_notice), commissionerRules: pool.commissioner_rules === null || pool.commissioner_rules === undefined ? null : String(pool.commissioner_rules) }, activeSeason: summary(active), nextDraftSeason: summary(draft), latestClosedSeason: summary(archives[0]), closedSeasons: archives.map(({ id, label }) => ({ id: String(id), label: String(label) })), currentMember: { memberId: actorId, role: currentRole, seasonBalances, hasUnreadBoard }, members, commissioner: currentRole === "commissioner" ? { seasonOrders } : null };
   }
 }
