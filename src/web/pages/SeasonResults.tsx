@@ -25,10 +25,9 @@ export function SeasonPicker({ slug, view, selected = "" }: Props & { selected?:
 
 const amount = (value: string) => formatMicros(parseIntegerText(value), 2);
 export function FinalResults({ label, price, standings }: { label: string; price: string; standings: ReadStandings["standings"] }) {
-  const winner = standings.find(row => row.rank === 1 && BigInt(row.totalMicros) > 0n);
   return <section className="table-ribbon-section">
     <h2 className="table-ribbon">Season complete · {label}</h2>
-    <p className="state-notice">{winner && <>Winner: <strong>{winner.displayName}</strong> · </>}Final share price: <strong>{price}</strong></p>
+    <p className="state-notice">Final share price: <strong>{price}</strong></p>
     <h2>Final standings</h2>{standings.length ? <div className="table-scroll" tabIndex={0}><table><caption>Final rank by share holdings</caption><thead><tr><th>Rank</th><th>Member</th><th>Total shares</th><th>Holding value</th><th>Gain</th><th>Risked</th></tr></thead><tbody>{standings.map((standing) => <tr key={standing.userId}><td>{standing.rank}</td><td>{standing.displayName}</td><td>{amount(standing.totalMicros)}</td><td>{amount(standing.notionalValueMicros)}</td><td>{amount(standing.gainMicros)}</td><td>{amount(standing.riskedMicros)}</td></tr>)}</tbody></table></div> : <p className="state-notice">No final standings were recorded.</p>}
   </section>;
 }

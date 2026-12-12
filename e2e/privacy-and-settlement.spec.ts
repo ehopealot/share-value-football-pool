@@ -651,7 +651,7 @@ test("fixture close archives the season for members with append-only commissione
     // Ordinary-member discovery: the overview surfaces the closed season and the archive stays member-readable.
     await member.goto(`${worker.baseURL}/p/${slug}/overview`);
     await expect(member.getByRole("heading", { name: "Season complete · 2026" })).toBeVisible();
-    await expect(member.getByText(`Winner: ${commissionerName} · Final share price: $0.750`)).toBeVisible();
+    await expect(member.getByText("Final share price: $0.750", { exact: true })).toBeVisible();
     await expect(member.getByRole("table", { name: "Final rank by share holdings" })).toContainText(commissionerName);
     await member.getByRole("link", { name: "View full season archive" }).click();
     await expect(member).toHaveURL(new RegExp(`/p/${slug}/history/[^/]+$`));
