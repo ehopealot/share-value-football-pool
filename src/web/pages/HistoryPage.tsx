@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, errorMessage } from "../api";
 import { useFrozenAdminCommand } from "../admin-command";
+import { FinalResults, SeasonPicker } from "./SeasonResults";
 import { Layout } from "../components/Layout";
 import { WagerDetails } from "../components/WagerDetails";
 import { formatMicros, parseIntegerText } from "../../domain/fixed-point";
@@ -35,6 +36,11 @@ export function EventResultsTable({ results }: { results: ReadSeasonHistory["eve
 }
 
 export function HistoryPage() {
+  const { slug, season } = useParams();
+  return <Archive key={`${slug}:${season}`}/>;
+}
+
+function Archive() {
   const { slug = "", season = "" } = useParams();
   const [data, setData] = useState<import("../../contracts/http").ReadSeasonHistory>();
   const [view, setView] = useState<import("../../contracts/http").ReadPoolView>();
@@ -61,11 +67,13 @@ export function HistoryPage() {
       load();
     } catch (e) { setError(errorMessage(e)); }
   };
-  return <Layout><h1>Archived season: {data.season.label}</h1><p>Read-only {data.season.state} season. {data.season.closeReason ? `Closed: ${data.season.closeReason}.` : ""}</p>
+  return <Layout><h1>Archived season: {data.season.label}</h1>
+    <SeasonPicker slug={slug} view={view} selected={season}/>
+    <FinalResults label={data.season.label} price={`$${amount(data.season.priceMicros, 3)}`} standings={data.standings}/>
+    <p>Read-only {data.season.state} season. {data.season.closeReason ? `Closed: ${data.season.closeReason}.` : ""}</p>
     <div className="table-scroll" tabIndex={0}><table><caption>Final season accounting</caption><tbody><tr><th scope="row">Ruleset version</th><td>{data.season.rulesetVersion}</td></tr><tr><th scope="row">Final share float</th><td>{amount(data.season.floatMicros)} shares</td></tr><tr><th scope="row">Final notional value</th><td>{amount(data.season.notionalMicros)}</td></tr><tr><th scope="row">Final share price</th><td>{amount(data.season.priceMicros, 3)}</td></tr></tbody></table></div>
     <ArchivedRulesetGuidance slug={slug} rulesetVersion={data.season.rulesetVersion} />
     <h2>Final accounts</h2>{data.accounts.length ? <div className="table-scroll" tabIndex={0}><table><caption>Every season account</caption><thead><tr><th>Member</th><th>Available</th><th>Locked</th><th>Total shares</th><th>Holding value</th><th>Gain</th></tr></thead><tbody>{data.accounts.map((account) => <tr key={account.memberId}><td>{account.memberDisplayName}</td><td>{amount(account.availableMicros)}</td><td>{amount(account.lockedMicros)}</td><td>{amount(account.totalMicros)}</td><td>{amount(account.holdingValueMicros)}</td><td>{amount(account.gainMicros)}</td></tr>)}</tbody></table></div> : <p className="state-notice">No season accounts were recorded.</p>}
-    <h2>Final standings</h2>{data.standings.length ? <div className="table-scroll" tabIndex={0}><table><caption>Final rank by share holdings</caption><thead><tr><th>Rank</th><th>Member</th><th>Total shares</th><th>Holding value</th><th>Gain</th><th>Risked</th></tr></thead><tbody>{data.standings.map((standing) => <tr key={standing.userId}><td>{standing.rank}</td><td>{standing.displayName}</td><td>{amount(standing.totalMicros)}</td><td>{amount(standing.notionalValueMicros)}</td><td>{amount(standing.gainMicros)}</td><td>{amount(standing.riskedMicros)}</td></tr>)}</tbody></table></div> : <p className="state-notice">No final standings were recorded.</p>}
     <h2>Season share orders</h2>{data.orders.length ? <div className="table-scroll" tabIndex={0}><table><caption>Append-only share orders</caption><thead><tr><th>Time</th><th>Member</th><th>Mode</th><th>Requested</th><th>Shares</th><th>Value</th><th>Price</th><th>Reason</th><th>Reversal of</th></tr></thead><tbody>{data.orders.map((order) => <tr key={order.id}><td>{order.createdAt}</td><td>{order.memberDisplayName}</td><td>{order.mode}</td><td>{amount(order.requestedMicros)}</td><td>{amount(order.sharesMicros)}</td><td>{amount(order.valueMicros)}</td><td>{amount(order.priceMicros, 3)}</td><td>{order.reason}</td><td>{order.reversalOf ?? "—"}</td></tr>)}</tbody></table></div> : <p className="state-notice">No share orders were recorded.</p>}
     <h2>Immutable wagers</h2>{data.wagers.length ? data.wagers.map((wager) => <div key={wager.wagerId}><WagerRulesetGuidance slug={slug} wager={wager} /><WagerDetails wager={wager} ownerOutcome={Boolean(wager.outcome)} /></div>) : <p className="state-notice">No archived wagers were recorded.</p>}
     <h2>Share ledger</h2>{data.ledger.length ? <div className="table-scroll" tabIndex={0}><table><caption>Append-only accounting ledger</caption><thead><tr><th>Time</th><th>Member</th><th>Kind</th><th>Available Δ</th><th>Locked Δ</th><th>Float Δ</th><th>Notional Δ</th><th>Cause</th></tr></thead><tbody>{data.ledger.map((entry) => <tr key={entry.id}><td>{entry.createdAt}</td><td>{entry.memberDisplayName}</td><td>{entry.kind}</td><td>{amount(entry.availableDelta)}</td><td>{amount(entry.lockedDelta)}</td><td>{amount(entry.floatDelta)}</td><td>{amount(entry.notionalDelta)}</td><td>{entry.causationId}</td></tr>)}</tbody></table></div> : <p className="state-notice">No ledger entries were recorded.</p>}

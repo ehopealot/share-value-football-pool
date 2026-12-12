@@ -206,7 +206,7 @@ export type OpsSummary = {
 export type PoolInspection = { initialized: boolean; status: "observed" | "unknown"; sampledAt: string; reconciliationRetryAt: string | null; discoveryRetryAt: string | null; outboxRetryAt: string | null; alarmAt: string | null; pendingReconciliationCount: number; pendingOutboxCount: number; exhaustedOutboxCount: number; exhaustedOutboxCategories: string[] };
 
 export type Membership = { poolId: string; slug: string; poolName: string; role: string; status: string; projectionVersion: string };
-export type PoolGate = { membership: "member" } | { membership: "joinable"; poolName: string; signupsOpen: true } | { membership: "closed"; signupsOpen: false };
+export type PoolGate = { membership: "member"; offseason?: boolean } | { membership: "joinable"; poolName: string; signupsOpen: true } | { membership: "closed"; signupsOpen: false };
 type Turnstile = { turnstileToken?: string };
 
 export type Session = { user?: { id: string; name: string; email: string } };

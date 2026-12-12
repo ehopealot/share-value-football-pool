@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, errorMessage } from "../api";
+import { completedSeason, Offseason, SeasonPicker } from "./SeasonResults";
 import { Layout } from "../components/Layout";
 import { formatMicros, parseIntegerText } from "../../domain/fixed-point";
 import { formatCurrentShareValue } from "../share-value";
@@ -78,11 +79,13 @@ function StandingsPageBody({ slug }: { slug: string }) {
   if (error) return <Layout><h1>Standings</h1><p ref={errorRef} tabIndex={-1} role="alert" className="error-summary">{error} <Link to={`/p/${slug}/overview`}>Return to the pool home</Link>.</p></Layout>;
   if (!data || !view) return <Layout><p role="status">Loading standings…</p></Layout>;
 
+  if (completedSeason(view)) return <Layout><h1>Standings</h1><SeasonPicker slug={slug} view={view}/><Offseason slug={slug} view={view} data={data}/><Link to={`/p/${slug}/overview`}>Pool home</Link></Layout>;
+  if (data.closedSeasonId) return <Layout><p role="alert">Season changed. Refresh to see the latest standings.</p></Layout>;
   const shareValue = view.activeSeason ? formatCurrentShareValue(view.activeSeason.floatMicros, view.activeSeason.notionalValueMicros) : "$0.000";
   const noIssuedShares = !view.activeSeason || parseIntegerText(view.activeSeason.floatMicros) === 0n;
   const week = data.weeklyChanges.some((period) => period.weekStart === selectedWeek) ? selectedWeek : undefined;
   const displayedStandings = standingsForWeek(data.standings, data.weeklyChanges, week);
-  return <Layout><div className="standings-page"><h1>Standings</h1><p className="pool-context">Current share value: <strong>{shareValue}</strong>{noIssuedShares && <> · No shares issued yet; first order price is $1.00 per share.</>}</p>
+  return <Layout><div className="standings-page"><h1>Standings</h1><SeasonPicker slug={slug} view={view}/><p className="pool-context">Current share value: <strong>{shareValue}</strong>{noIssuedShares && <> · No shares issued yet; first order price is $1.00 per share.</>}</p>
     {data.standings.length ? <><label>Week <select value={week ?? ALL_WEEKS_VALUE} onChange={(event) => setSelectedWeek(event.target.value)}><option value={ALL_WEEKS_VALUE}>All weeks</option>{data.weeklyChanges.map((period) => <option key={period.weekStart} value={period.weekStart}>{weekNumberLabel(period.weekStart)}</option>)}</select></label><StandingsTable standings={displayedStandings} weekly={week !== undefined} memberProfilePath={(userId) => `/p/${slug}/member/${userId}`} /></> : <p className="state-notice">No active season standings yet. The commissioner can open a season before holdings appear.</p>}
     <Link to={`/p/${slug}/overview`}>Pool home</Link>
   </div></Layout>;

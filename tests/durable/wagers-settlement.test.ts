@@ -829,6 +829,8 @@ describe("PoolDO wagers and settlement", () => {
     await runInDurableObject(stub, async (_instance, state) => runSettlementAlarm(state, bindings.DB, undefined, superDue));
     expect(await storage(slug, (state) => [...state.storage.sql.exec("SELECT state, close_reason FROM season WHERE id = 's1'")][0])).toEqual({ state: "closed", close_reason: "super_bowl_final" });
     const closedHistory = await direct(slug, { type: "ReadSeasonHistory", commandId: "closed-super-history", actorId: "member", seasonId: "s1" });
+    expect(await direct(slug, { type: "ReadStandings", commandId: "final-standings", actorId: "member" })).toMatchObject({ closedSeasonId: "s1", standings: closedHistory.standings, weeklyChanges: [] });
+    expect(await direct(slug, { type: "ReadPoolGate", commandId: "final-gate", actorId: "member" })).toMatchObject({ offseason: true });
     expect((closedHistory.eventResults as any[]).map(({ eventId, result }) => ({ eventId, correctionVersion: result.correctionVersion }))).toEqual([
       { eventId: wagerEvent, correctionVersion: "provider-1" },
       { eventId: "closed-super-event", correctionVersion: "1" }

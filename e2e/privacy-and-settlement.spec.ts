@@ -650,8 +650,10 @@ test("fixture close archives the season for members with append-only commissione
     expect(await controlStatus(page, "/__local-test/season", { poolSlug: slug, state: "closed" })).toBe(200);
     // Ordinary-member discovery: the overview surfaces the closed season and the archive stays member-readable.
     await member.goto(`${worker.baseURL}/p/${slug}/overview`);
-    await expect(member.getByText("No active season.")).toBeVisible();
-    await member.getByRole("link", { name: "2026", exact: true }).click();
+    await expect(member.getByRole("heading", { name: "Season complete · 2026" })).toBeVisible();
+    await expect(member.getByText("Final share price: $0.750", { exact: true })).toBeVisible();
+    await expect(member.getByRole("table", { name: "Final rank by share holdings" })).toContainText(commissionerName);
+    await member.getByRole("link", { name: "View full season archive" }).click();
     await expect(member).toHaveURL(new RegExp(`/p/${slug}/history/[^/]+$`));
     await expect(member.getByRole("heading", { name: "Archived season: 2026" })).toBeVisible();
     await expect(member.getByText("Read-only closed season.")).toBeVisible();
@@ -693,7 +695,7 @@ test("fixture close archives the season for members with append-only commissione
     const wagerRowBefore = await memberWagerRow.innerText();
     // The commissioner appends annotations; the closed history itself never changes.
     await page.goto(`${worker.baseURL}/p/${slug}/overview`);
-    await page.getByRole("link", { name: "2026", exact: true }).click();
+    await page.getByRole("combobox", { name: "Season", exact: true }).selectOption({ label: "2026 (final)" });
     await expect(page.getByRole("heading", { name: "Archived season: 2026" })).toBeVisible();
     const annotationPath = `/api/p/${slug}/admin/history/${seasonId}/annotations`;
     expect(await controlStatus(page, "/__local-test/response-barrier", { mode: "drop", pathname: annotationPath })).toBe(200);
