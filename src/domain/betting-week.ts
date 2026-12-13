@@ -20,6 +20,8 @@ export function nextWeekStart(weekStart: Date): Date {
 }
 /** Betting opens Tuesday at 10am PT; week identities still turn over at midnight PT. */
 export const bettingOpensAt = (date: Date): Date => new Date(weekStartOf(date).getTime() + 10 * 60 * 60 * 1000);
+/** The following betting window, not the Tuesday that began the championship week. */
+export const superBowlCloseAt = (kickoff: Date): number => bettingOpensAt(nextWeekStart(weekStartOf(kickoff))).getTime();
 // US daylight-saving changes occur on Sundays, never between Tuesday midnight and 10am.
 export const isBettingOpen = (date: Date): boolean => date.getTime() >= bettingOpensAt(date).getTime();
 export const BETTING_CLOSED_MESSAGE = "Betting opens Tuesday at 10:00 a.m. PT. The betting week still ends Monday at midnight PT.";

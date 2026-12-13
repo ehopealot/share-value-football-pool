@@ -1,3 +1,4 @@
+import { superBowlCloseAt } from "../domain/betting-week";
 import { americanProfitMicros } from "../domain/odds";
 import { gradeLeg, gradeTeaser } from "../domain/grading";
 import type { LegGrade, TeaserLeg } from "../domain/types";
@@ -84,7 +85,7 @@ const updateObservedLegs = (sql: Sql, legs: readonly Row[], grades: readonly Leg
 };
 
 /** Applies final/corrected D1 results to accepted immutable ticket legs in active seasons. */
-export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], observedAt: ReadonlyMap<string, string> = new Map()): number {
+export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], observedAt: ReadonlyMap<string, string> = new Map(), now = Date.now()): number {
   const byEvent = new Map(results.map((result) => [resultKey(result.eventId, result.league), result]));
   let settled = 0;
   const applied: Array<{ wager: Row; source: FinalResultVersion[]; identity: Array<{ eventId: string; correctionVersion: string }>; priorResultVersion?: string }> = [];
@@ -130,7 +131,7 @@ export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], o
   const evidenceBySeason = new Map<string, FinalResultVersion[]>();
   for (const event of applied) evidenceBySeason.set(String(event.wager.season_id), [...(evidenceBySeason.get(String(event.wager.season_id)) ?? []), ...event.source]);
   for (const [seasonId, evidence] of [...evidenceBySeason].sort(([left], [right]) => left.localeCompare(right))) appendProviderResults(sql, seasonId, evidence, observedAt);
-  const closed = closeEligibleSeasons(sql, results, observedAt);
+  const closed = closeEligibleSeasons(sql, results, observedAt, now);
   if (settled || closed.length) {
     const pool = first(sql, "SELECT id, command_version FROM pool LIMIT 1")!;
     const version = (BigInt(String(pool.command_version)) + 1n).toString();
@@ -205,14 +206,14 @@ export function voidWager(sql: Sql, wager: Row, actorId: string, reason: string,
   return applyAdministrativeCorrection(sql, wager, actorId, reason, commandId, "refund", 0n, null, `commissioner-void:${commandId}`, replacement);
 }
 
-function closeEligibleSeasons(sql: Sql, observedResults: readonly FinalResultVersion[] = [], observedAt: ReadonlyMap<string, string> = new Map()): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
+function closeEligibleSeasons(sql: Sql, observedResults: readonly FinalResultVersion[] = [], observedAt: ReadonlyMap<string, string> = new Map(), now = Date.now()): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
   const closed: Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> = [];
   const current = new Map(observedResults.map((result) => [resultKey(result.eventId, result.league), result]));
   for (const season of sql.exec("SELECT id, float_micros FROM season WHERE state = 'active'")) {
     const exhaustedByLoss = first(sql, "SELECT 1 FROM ledger_entry WHERE season_id = ? AND kind = 'settlement' AND float_delta LIKE '-%' LIMIT 1", season.id);
     const unresolved = first(sql, "SELECT 1 FROM wager w WHERE w.season_id = ? AND (w.status = 'open' OR (w.type IN ('teaser','parlay') AND EXISTS (SELECT 1 FROM wager_leg l WHERE l.wager_id = w.id AND l.grade IS NULL))) LIMIT 1", season.id);
     if (String(season.float_micros) === "0" && exhaustedByLoss && !unresolved) { sql.exec("UPDATE season SET state = 'closed', close_reason = 'float_exhausted', closed_at = ? WHERE id = ?", iso(), season.id); sql.exec("UPDATE pool SET active_season_id = NULL WHERE active_season_id = ?", season.id); closed.push({ id: String(season.id), reason: "float_exhausted" }); continue; }
-    const superBowl = first(sql, "SELECT sb.event_id FROM season_super_bowl sb WHERE sb.season_id = ? AND sb.confirmed_at IS NOT NULL", season.id);
+    const superBowl = first(sql, "SELECT event_id, event_starts_at FROM season_super_bowl WHERE season_id = ?", season.id);
     let finalSuperBowl = superBowl ? current.get(resultKey(String(superBowl.event_id), "nfl")) : undefined;
     let causalObservedAt = observedAt;
     if (!finalSuperBowl && superBowl) {
@@ -225,9 +226,9 @@ function closeEligibleSeasons(sql: Sql, observedResults: readonly FinalResultVer
         }
       }
     }
-    if (finalSuperBowl?.status === "final" && !unresolved) {
+    if (superBowl?.event_starts_at && finalSuperBowl?.status === "final" && !unresolved && now >= superBowlCloseAt(new Date(String(superBowl.event_starts_at)))) {
       appendProviderResults(sql, String(season.id), [finalSuperBowl], causalObservedAt);
-      sql.exec("UPDATE season SET state = 'closed', close_reason = 'super_bowl_final', closed_at = ? WHERE id = ?", iso(), season.id); sql.exec("UPDATE pool SET active_season_id = NULL WHERE active_season_id = ?", season.id); closed.push({ id: String(season.id), reason: "super_bowl_final" });
+      sql.exec("UPDATE season SET state = 'closed', close_reason = 'super_bowl_final', closed_at = ? WHERE id = ?", new Date(now).toISOString(), season.id); sql.exec("UPDATE pool SET active_season_id = NULL WHERE active_season_id = ?", season.id); closed.push({ id: String(season.id), reason: "super_bowl_final" });
     }
   }
   return closed;

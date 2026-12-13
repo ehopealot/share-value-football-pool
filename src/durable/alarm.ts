@@ -1,3 +1,4 @@
+import { superBowlCloseAt } from "../domain/betting-week";
 import { D1ResultSource, type FinalResultVersion, type ResultSource } from "../odds/result-source";
 import { providerResultIdentity, settleWagers } from "./settlement";
 type Row = Record<string, SqlStorageValue>;
@@ -44,6 +45,9 @@ export async function runSettlementAlarm(state: DurableObjectState, db: D1Databa
     reportFailure();
   }
 
+  const championship = [...state.storage.sql.exec<Row>("SELECT sb.event_id, sb.event_starts_at FROM season_super_bowl sb JOIN season s ON s.id = sb.season_id WHERE s.state = 'active' AND sb.event_starts_at IS NOT NULL LIMIT 1")][0];
+  const closeAt = championship ? superBowlCloseAt(new Date(String(championship.event_starts_at))) : null;
+  if (championship) state.storage.sql.exec("INSERT OR IGNORE INTO event_reconciliation (event_id, event_starts_at, phase, attempts, error_attempts, next_attempt_at) VALUES (?, ?, 'open', 0, 0, ?)", championship.event_id, championship.event_starts_at, at(now));
   const due = [...state.storage.sql.exec<Row>("SELECT event_id, event_starts_at, phase, attempts, error_attempts, final_observed_at FROM event_reconciliation WHERE phase <> 'complete' AND next_attempt_at <= ? ORDER BY next_attempt_at", at(now))];
   if (due.length) try {
     const dueIds = due.map((r) => String(r.event_id));
@@ -57,7 +61,7 @@ export async function runSettlementAlarm(state: DurableObjectState, db: D1Databa
         const result = JSON.parse(String(row.result_json)) as FinalResultVersion;
         return [providerResultIdentity(result), String(row.observed_at)];
       }));
-      settleWagers(state.storage.sql, snapshots, observedAt);
+      settleWagers(state.storage.sql, snapshots, observedAt, now);
       for (const lifecycle of due) {
         const result = byEvent.get(String(lifecycle.event_id));
         if (!terminal(result)) {
@@ -81,6 +85,10 @@ export async function runSettlementAlarm(state: DurableObjectState, db: D1Databa
     });
     reportFailure();
   }
+  // The correction polls may already have finished on Monday. Use the retained
+  // final at the deadline; unresolved tickets trigger another check when settled.
+  if (!due.length && closeAt !== null && closeAt <= now) state.storage.transactionSync(() => settleWagers(state.storage.sql, [], undefined, now));
   const next = [...state.storage.sql.exec<Row>("SELECT next_attempt_at FROM (SELECT next_attempt_at FROM event_reconciliation WHERE phase <> 'complete' AND next_attempt_at IS NOT NULL UNION ALL SELECT r.next_attempt_at FROM season_super_bowl_reconciliation r JOIN season s ON s.id = r.season_id AND s.state = 'active' LEFT JOIN season_super_bowl sb ON sb.season_id = r.season_id WHERE sb.season_id IS NULL AND r.next_attempt_at IS NOT NULL) ORDER BY next_attempt_at LIMIT 1")][0];
-  return next ? new Date(String(next.next_attempt_at)).getTime() : null;
+  const nextPoll = next ? Date.parse(String(next.next_attempt_at)) : null;
+  return closeAt !== null && closeAt > now ? Math.min(nextPoll ?? Infinity, closeAt) : nextPoll;
 }

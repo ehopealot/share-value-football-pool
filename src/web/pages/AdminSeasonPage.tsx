@@ -8,8 +8,7 @@ import { useFrozenAdminCommand } from "../admin-command";
 type SuperBowlCandidate = NonNullable<NonNullable<import("../../contracts/http").ReadPoolView["activeSeason"]>["superBowlCandidate"]>;
 
 export function SuperBowlClosureAcknowledgment({ candidate, pending, onConfirm }: { candidate: SuperBowlCandidate; pending: boolean; onConfirm: () => void }) {
-  if (candidate.confirmedAt) return <p>Super Bowl candidate: {candidate.providerEventName}. Acknowledged: this is the season&apos;s Super Bowl. The season will close automatically once the game is final and all wagers are resolved.</p>;
-  return <p>Super Bowl candidate: {candidate.providerEventName}. Selecting this acknowledges this is the season&apos;s Super Bowl, and the season will close automatically once the game is final and all wagers are resolved. <button disabled={pending} onClick={onConfirm}>End season after Super Bowl</button></p>;
+  return <p>Super Bowl candidate: {candidate.providerEventName}. {candidate.confirmedAt && "Acknowledged: this is the season's Super Bowl. "}The season closes automatically the following Tuesday at 10:00 a.m. PT, or later if the final score or wager results are still pending. No confirmation is required. {!candidate.confirmedAt && <button disabled={pending} onClick={onConfirm}>Acknowledge Super Bowl</button>}</p>;
 }
 
 export function AdminSeasonPage() {

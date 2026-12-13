@@ -12,9 +12,9 @@ describe("commissioner Super Bowl closure acknowledgment", () => {
     }));
 
     expect(markup).toContain("Super Bowl LX &amp; finale");
-    expect(markup).toContain(">End season after Super Bowl</button>");
-    expect(markup).toContain("acknowledges this is the season&#x27;s Super Bowl");
-    expect(markup).toContain("close automatically once the game is final and all wagers are resolved");
+    expect(markup).toContain(">Acknowledge Super Bowl</button>");
+    expect(markup).toContain("No confirmation is required");
+    expect(markup).toContain("Tuesday at 10:00 a.m. PT");
   });
 
   it("uses clear acknowledged wording after confirmation", () => {
@@ -25,7 +25,7 @@ describe("commissioner Super Bowl closure acknowledgment", () => {
     }));
 
     expect(markup).toContain("Acknowledged: this is the season&#x27;s Super Bowl");
-    expect(markup).toContain("close automatically once the game is final and all wagers are resolved");
+    expect(markup).toContain("Tuesday at 10:00 a.m. PT");
     expect(markup).not.toContain("<button");
   });
 });
