@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 156">
+  <defs>
+    <pattern id="turf" width="120" height="156" patternUnits="userSpaceOnUse">
+      <path fill="#326844" d="M0 0h120v156H0z"/>
+      <path fill="#38744c" d="M0 0h60v156H0z"/>
+      <path stroke="#c3ddc4" stroke-width="2" d="M1 0v156M60 0v156"/>
+      <path stroke="#c3ddc4" stroke-width="7" stroke-dasharray="2 10" d="M0 59h120M0 97h120"/>
+    </pattern>
+    <path id="ball" d="M-94 0C-61-66 61-66 94 0 61 66-61 66-94 0Z"/>
+    <clipPath id="leather"><use href="#ball"/></clipPath>
+    <g id="cross" stroke="#fff" stroke-width="3"><path d="m-6-6 12 12m0-12L-6 6"/></g>
+  </defs>
+  <path fill="url(#turf)" stroke="#002b5c" stroke-width="4" d="M0 0h360v156H0z"/>
+  <path stroke="white" stroke-width="3" d="M2 9h356M2 147h356"/>
+  <g fill="none" stroke="#fff" stroke-width="3">
+    <circle cx="216" cy="120" r="7"/><circle cx="256" cy="120" r="7"/><circle cx="326" cy="120" r="7"/>
+    <path d="M216 113V79l47-47m-15 1 16-2-1 16M326 113V34m-10 11 10-12 10 12M256 113q0-36 42-36m-10-9 11 9-11 9"/>
+  </g>
+  <use href="#cross" x="197" y="66"/><use href="#cross" x="277" y="52"/><use href="#cross" x="308" y="93"/>
+  <g transform="translate(99 79) rotate(-27)">
+    <use href="#ball" fill="#ac4e25"/>
+    <g clip-path="url(#leather)">
+      <path fill="#793219" d="M-94 0Q0 56 94 0V55H-94Z"/>
+      <path fill="#d37439" d="M-77-9Q0-77 77-9 0-55-77-9"/>
+      <path stroke="#fff3d5" stroke-width="12" fill="none" d="M-64-40Q-49 0-64 40M64-40Q49 0 64 40"/>
+      <path stroke="#502714" stroke-width="2" fill="none" d="M-94 0Q0-30 94 0"/>
+      <path stroke="#fff3d5" stroke-width="4" stroke-linecap="round" fill="none" d="M-36-13Q0-18 36-13M-28-20v12m9-13v12m9-13v12M0-22v12m10-12v12m9-11v12m9-11v12"/>
+    </g>
+    <use href="#ball" fill="none" stroke="#421f13" stroke-width="4"/>
+  </g>
+</svg>

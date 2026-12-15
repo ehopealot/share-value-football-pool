@@ -44,7 +44,31 @@ export function HomePage() {
   const retry = () => setReload((version) => version + 1);
   const joinByAddress = (event: import("react").FormEvent<HTMLFormElement>) => { event.preventDefault(); const slug = joinSlug.trim().toLowerCase().replace(/^\/p\//, ""); if (slug) nav(`/p/${encodeURIComponent(slug)}`); };
   if (user === undefined) return <Layout><p role="status">Loading account…</p></Layout>;
-  if (!user) return <Layout><h1>Private football pool</h1><ErrorSummary message={error}/><p>Run a private season with virtual shares and clear, locked terms. No payments or cash value are involved.</p><p><Link className="primary-action" to="/sign-up">Create account</Link> <Link className="secondary-action" to="/login">Log in</Link></p></Layout>;
+  if (!user) return <Layout>
+    <div className="guest-home">
+      <div className="guest-intro">
+        <div>
+          <h1>Private football pool</h1>
+          <ErrorSummary message={error}/>
+          <p>Play against friends, family or coworkers all season long. Make your NFL and college football picks and see where you stand after the games.</p>
+          <div className="guest-actions">
+            <Link className="primary-action" to="/sign-up">Create account</Link>
+            <Link className="secondary-action" to="/login">Log in</Link>
+          </div>
+        </div>
+        <img src="/football-field.svg" width="360" height="156" alt=""/>
+      </div>
+      <section className="table-ribbon-section">
+        <h2 className="table-ribbon">Getting started</h2>
+        <table aria-label="Getting started">
+          <tbody>
+            <tr><th scope="row">Join a pool</th><td>Open your commissioner’s link or enter the pool name on Home after you log in. Have the pool password handy.</td></tr>
+            <tr><th scope="row">Start a pool</th><td>Once you’re signed in, choose <strong>Create a pool</strong> on Home. Pick a name and share the pool link and password with your group.</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
+  </Layout>;
   if (memberships === undefined && !error) return <Layout><h1>Your pools</h1><p role="status">Loading pool memberships…</p></Layout>;
   if (error) return <Layout><h1>Your pools</h1><ErrorSummary message={error}/><StateNotice title="Pool list unavailable"><p>Your account is still signed in. Return to a pool link or try Home again.</p><button type="button" onClick={retry}>Reload Home</button></StateNotice></Layout>;
   return <Layout><h1>Your pools</h1>{memberships!.length ? <><section className="table-ribbon-section"><h2 className="table-ribbon">Your active memberships</h2><table><thead><tr><th scope="col">Pool</th><th scope="col">Role</th></tr></thead><tbody>{memberships!.map((pool) => <tr key={pool.poolId}><td><Link to={`/p/${pool.slug}`}>{pool.poolName}</Link></td><td>{pool.role}</td></tr>)}</tbody></table></section><p><Link className="primary-action" to="/pools/new">Create a pool</Link></p></> : <StateNotice title="No pools yet"><p>Create a pool or join one with its private address.</p><Link className="primary-action" to="/pools/new">Create a pool</Link></StateNotice>}
