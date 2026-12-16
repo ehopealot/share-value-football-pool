@@ -59,7 +59,8 @@ jobs:
   nfl-season-replay:
     name: NFL season replay
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Serial browser case deadlines total 33 minutes; leave room for build, install and artifact upload.
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:

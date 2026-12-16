@@ -6,7 +6,7 @@ import { shift, survivorFixture } from "../fixtures/survivor-pool";
 import { ReadSurvivorWeek, ReadSurvivorSeason } from "../../src/contracts/survivor";
 import { checkWeek } from "../../e2e/fixtures/nfl-season/answers";
 import { results } from "../../e2e/fixtures/nfl-season/results";
-import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
+import { rolloverSeasonYear, rolloverWeeks, weeks } from "../../e2e/fixtures/nfl-season/schedule";
 import { replayVariants } from "../../e2e/fixtures/nfl-season/variations";
 
 describe("weekly Survivor picks through Worker and PoolDO", () => {
@@ -106,12 +106,23 @@ it("drives the 18-week answer key with real due alarms, preserves archive, and s
   expect(archive.state).toBe("closed");
   expect(archive.standings.find(entry => entry.memberId === f.ada)).toMatchObject({ status: "winner", rank: 1 });
   expect(await f.projection().then(r => r.json())).toMatchObject({ seasons: [{ seasonId: "season", state: "closed" }] });
-  expect(await f.draft("next", 2027)).toMatchObject({ status: 200 });
-  expect(await f.revise({ seasonYear: 2027, phase: "regular", revision: 1, review: { reference: "Next season replay", reviewer: "Fixture", reason: "Rollover" },
-    weeks: weeks.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id.replace("2026", "2027")) })),
-    games: weeks.flatMap(week => week.games.map(game => ({ ...pickCalendarFields(game), id: game.id.replace("2026", "2027"), week: week.number, kickoff: game.kickoff.replace(/202[67]/, year => String(Number(year) + 1)) }))) })).toEqual({ published: true });
+  const next = rolloverWeeks[0];
+  await f.advance(next.publishAt);
+  expect(await f.publishRolloverSchedule()).toEqual({ published: true });
+  expect(await f.draft("next", rolloverSeasonYear)).toMatchObject({ status: 200 });
   expect(await f.open("next")).toMatchObject({ status: 200 });
-  expect(ReadSurvivorWeek.parse((await f.read("ada", 1, "next")).body)).toMatchObject({ state: "active", standings: [], viewer: { usedTeamIds: [], pick: null } });
+  expect(ReadSurvivorWeek.parse((await f.read("ada", 1, "next")).body)).toMatchObject({ state: "active", standings: [], viewer: { canSubmit: true, usedTeamIds: [], pick: null } });
+  const nextKickoff = next.games[1].kickoff;
+  await f.advance(shift(nextKickoff, -1));
+  await f.drain();
+  expect(await f.alarms()).toEqual([{ poolSlug: f.slug, deadline: nextKickoff }]);
+  await f.advance(nextKickoff);
+  await f.drain(nextKickoff);
+  const fresh = ReadSurvivorWeek.parse((await f.read("ada", 1, "next")).body);
+  expect(fresh.rosterFrozenAt).toBe(nextKickoff);
+  expect(fresh.standings.map(row => row.memberId).sort()).toEqual(Object.values(memberIds).sort());
+  expect(fresh.standings.every(row => row.status === "alive" && row.rank === null)).toBe(true);
+  expect(fresh.slate.picks).toEqual([]);
   expect(await f.call("ada", "/survivor/seasons/season")).toMatchObject({ status: 200, body: { state: "closed", standings: archive.standings } });
   expect(await f.admin({ idempotencyKey: "old-edit", resolution: { action: "record_result", gameId: f.week(18).games[0].id, expectedResultId: null,
     result: { status: "no_contest", homeScore: null, awayScore: null }, reason: "A rolled-over season is immutable" } })).toMatchObject({ body: { code: "SURVIVOR_SEASON_IMMUTABLE" } });

@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
+import { replaySeasonYear, rolloverSeasonYear, rolloverWeeks, weeks } from "../../e2e/fixtures/nfl-season/schedule";
 import { providerEventSnapshot } from "../contracts/provider";
 import type { ProviderEvent } from "../odds/types";
 import { importReplayNflSchedule, readPublishedNflWeek } from "../odds/nfl-schedule";
@@ -14,15 +14,18 @@ const feedRequest = z.object({ asOf: timestamp, events: z.array(providerEventSna
 const alarmRow = z.object({ poolSlug: z.string().min(1).max(64), deadline: timestamp }).strict();
 const drainRequest = z.object({ required: alarmRow.optional() }).strict();
 const maxAlarmInvocations = 32;
-const replaySeasonYear = 2026;
-const replayScheduleRequest = z.object({ throughWeek: z.number().int().min(0).max(weeks.length).default(0) }).strict();
+const fixtureSeasonYear = z.union([z.literal(replaySeasonYear), z.literal(rolloverSeasonYear)]);
+const replayScheduleRequest = z.object({
+  seasonYear: fixtureSeasonYear.default(replaySeasonYear), throughWeek: z.number().int().min(0).max(weeks.length).default(0)
+}).strict().refine(({ seasonYear, throughWeek }) => seasonYear === replaySeasonYear || throughWeek === 0);
 
-function fixtureCalendar(throughWeek: number) {
+function fixtureCalendar({ seasonYear, throughWeek }: z.infer<typeof replayScheduleRequest>) {
+  const calendar = seasonYear === replaySeasonYear ? weeks : rolloverWeeks;
   return {
-    seasonYear: replaySeasonYear, phase: "regular", revision: throughWeek + 1,
-    review: { reference: "Phase 0 synthetic replay calendar", reviewer: "NFL replay fixture", reason: throughWeek ? `Reviewed provider links through Week ${throughWeek}` : "Initial calendar independent of provider snapshots" },
-    weeks: weeks.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id) })),
-    games: weeks.flatMap(week => week.games.map(game => ({ id: game.id, week: week.number, home: game.home, away: game.away,
+    seasonYear, phase: "regular", revision: throughWeek + 1,
+    review: { reference: "Synthetic NFL replay calendar", reviewer: "NFL replay fixture", reason: throughWeek ? `Reviewed provider links through Week ${throughWeek}` : "Initial calendar independent of provider snapshots" },
+    weeks: calendar.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id) })),
+    games: calendar.flatMap(week => week.games.map(game => ({ id: game.id, week: week.number, home: game.home, away: game.away,
       kickoff: game.kickoff, status: "scheduled", providerEventId: week.number <= throughWeek ? game.id : null })))
   };
 }
@@ -74,15 +77,16 @@ export function installNflSeasonReplayControls(app: Hono, db: D1Database, pools:
     if (!input.success) return c.json({ code: "INVALID_LOCAL_CONTROL" }, 400);
     // The caller can request a revision, but cannot supply a calendar, timestamps, or results.
     try {
-      return c.json(await importReplayNflSchedule(db, fixtureCalendar(input.data.throughWeek)));
+      return c.json(await importReplayNflSchedule(db, fixtureCalendar(input.data)));
     } catch (error) {
       return c.json({ code: "NFL_REPLAY_SCHEDULE_NOT_PUBLISHED", detail: String(error) }, 409);
     }
   });
   app.get(`${prefix}/schedule/:week`, async c => {
     const week = c.req.param("week");
-    if (!/^(?:[1-9]|1[0-8])$/.test(week)) return c.json({ code: "INVALID_LOCAL_CONTROL" }, 400);
-    const slate = await readPublishedNflWeek(db, { seasonYear: replaySeasonYear, week: Number(week), now: (await replayClock(db)).now(), source: "replay" });
+    const seasonYear = fixtureSeasonYear.safeParse(Number(c.req.query("seasonYear") ?? replaySeasonYear));
+    if (!/^(?:[1-9]|1[0-8])$/.test(week) || !seasonYear.success) return c.json({ code: "INVALID_LOCAL_CONTROL" }, 400);
+    const slate = await readPublishedNflWeek(db, { seasonYear: seasonYear.data, week: Number(week), now: (await replayClock(db)).now(), source: "replay" });
     return slate ? c.json(slate) : c.json({ code: "NFL_REPLAY_SCHEDULE_NOT_PUBLISHED" }, 404);
   });
   app.post(`${prefix}/feed`, async c => {

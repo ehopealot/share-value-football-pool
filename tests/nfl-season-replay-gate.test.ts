@@ -23,6 +23,14 @@ const file = "nfl-season.spec.ts";
 const title = "NFL season replay harness smoke: 18 weeks of canonical inputs and controlled time";
 const passingTest = { projectName: "", expectedStatus: "passed", status: "expected", results: [{ status: "passed" }] };
 const spec = { file, title, tests: [passingTest] };
+const releaseCases = [
+  "Survivor replay: 18 weeks, private picks, archive and clean rollover",
+  "Survivor replay: a Week 1 tie eliminates",
+  "Survivor replay: a Week 18 wipeout shares first after the final result",
+  "Survivor replay: a corrected result after a downstream lock requires audited review",
+  "Share regression: a legacy season opens, accepts a wager and settles",
+].map(title => ({ ...spec, title }));
+const allSpecs = [spec, ...releaseCases];
 const report = (specs: unknown[], errors: unknown[] = []) => ({ suites: [{ file, specs }], errors });
 
 function verify(json?: unknown) {
@@ -42,10 +50,21 @@ function verify(json?: unknown) {
 }
 
 describe("NFL season required-case verification", () => {
-  it("reports a required pass from the actual Playwright result, even in a nested suite", () => {
-    const result = verify({ suites: [{ file, specs: [], suites: [{ file, specs: [spec] }] }], errors: [] });
+  it("requires the smoke and all format cases from actual Playwright results, even in a nested suite", () => {
+    const result = verify({ suites: [{ file, specs: [], suites: [{ file, specs: allSpecs }] }], errors: [] });
     expect(result.exitCode).toBe(0);
-    expect(result.output).toContain(`PASS ${file} › ${title}`);
+    for (const { title } of allSpecs) expect(result.output).toContain(`PASS ${file} › ${title}`);
+  });
+
+  it.each(releaseCases.map(({ title }) => title))("fails closed when the release case is missing or skipped: %s", title => {
+    const missing = verify(report(allSpecs.filter(spec => spec.title !== title)));
+    expect(missing.exitCode).toBe(1);
+    expect(missing.output).toContain(`FAIL ${file} › ${title}: missing`);
+    const skipped = verify(report(allSpecs.map(spec => spec.title === title
+      ? { ...spec, tests: [{ ...passingTest, expectedStatus: "skipped", status: "skipped", results: [] }] }
+      : spec)));
+    expect(skipped.exitCode).toBe(1);
+    expect(skipped.output).toContain(`FAIL ${file} › ${title}: skipped`);
   });
 
   it("fails for a missing case even if the same title passed in another file or project", () => {
@@ -79,7 +98,7 @@ describe("NFL season required-case verification", () => {
   });
 
   it("rejects a runner error even when the required case passes", () => {
-    const result = verify(report([spec], [{ message: "runner teardown failed" }]));
+    const result = verify(report(allSpecs, [{ message: "runner teardown failed" }]));
     expect(result.exitCode).toBe(1);
     expect(result.output).toContain("Playwright runner error: runner teardown failed");
   });

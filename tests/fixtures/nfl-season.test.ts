@@ -137,6 +137,8 @@ describe("scripted cards vs independent answer key", () => {
     }
     expect(weeks[1].games.some(g => g.home === weeks[0].games[0].home)).toBe(true);
     expect(survivorBeforeLastFinal.standings.map(s => s.status)).toEqual(["pending", "eliminated", "eliminated", "eliminated"]);
+    expect(survivorBeforeLastFinal.standings[0].used).toEqual(expectedWeek("survivor", 17).standings[0].used);
+    expect(survivorBeforeLastFinal.standings[1].used).toEqual(expectedWeek("survivor", 18).standings[1].used);
     expect(expectedWeek("survivor", 18).standings.map(s => s.status)).toEqual(["winner", "eliminated", "eliminated", "eliminated"]);
   });
 });

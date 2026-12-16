@@ -17,6 +17,8 @@ import { jobAttemptKey, recordJobStatus } from "./worker/job-status";
 import { replayClock } from "./platform/local-replay-clock";
 
 const authLimiter = new RateLimiter(5);
+// A replay signs up and signs in four distinct browser sessions from the same loopback IP.
+const replayAuthLimiter = new RateLimiter(8);
 const poolMutationLimiter = new RateLimiter();
 const matchupDetailsLimiter = new RateLimiter(30, 60_000);
 const developmentMailbox = new DevelopmentMailbox();
@@ -27,6 +29,7 @@ type LocalEnv = Env & { NFL_SEASON_REPLAY?: string };
 const localWorker: ExportedHandler<LocalEnv> = {
   async fetch(request, env, ctx): Promise<Response> {
     const nflSeasonReplay = env.NFL_SEASON_REPLAY === "1";
+    const loopback = isLoopbackHostname(new URL(request.url).hostname);
     if (!nflSeasonReplay) {
       const internalSettlement = await handleInternalSettlement(request, env);
       if (internalSettlement) return internalSettlement;
@@ -52,9 +55,9 @@ const localWorker: ExportedHandler<LocalEnv> = {
       db: env.DB, pools: env.POOL_DO, commandAuthenticatorKey: env.POOL_COMMAND_AUTHENTICATOR_KEY,
       turnstileSecret,
       authHandler: auth.handler, limiter: poolMutationLimiter,
-      authAbuseGuard: createAuthAbuseGuard({ secret: turnstileSecret, allowInsecureLocalAuth: true, limiter: authLimiter }),
+      authAbuseGuard: createAuthAbuseGuard({ secret: turnstileSecret, allowInsecureLocalAuth: true, limiter: nflSeasonReplay && loopback ? replayAuthLimiter : authLimiter }),
       allowInsecureLocalAuth: true, queue: env.POOL_EVENTS, spaAssets: env.ASSETS,
-      survivorCreationEnabled: nflSeasonReplay && isLoopbackHostname(new URL(request.url).hostname),
+      survivorCreationEnabled: nflSeasonReplay && loopback,
       oddsConfigured: false, backupConfigured: !nflSeasonReplay && backupConfigured(env),
       opsOperatorUserIds: env.OPS_OPERATOR_USER_IDS, opsServiceToken: env.OPS_SERVICE_TOKEN,
       matchupDetailsLimiter, matchupCache: (caches as unknown as { default: EspnMatchupCache }).default,

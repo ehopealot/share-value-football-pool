@@ -1,5 +1,6 @@
 import { nflReplayPrefix, type ReplayAlarm, type ReplayEvidence } from "../../../src/worker/nfl-season-replay-contract";
 import { replaySnapshot, type ReplayObservation } from "./feed";
+import { rolloverSeasonYear } from "./schedule";
 import type { PublishedNflWeek } from "../../../src/odds/nfl-schedule";
 
 export type ReplayAlarms = { currentTime: string; pending: ReplayAlarm[] };
@@ -18,6 +19,7 @@ export class NflSeasonReplay {
 
   advance(currentTime: string) { return this.control<{ currentTime: string }>("time", { currentTime }); }
   publishSchedule(throughWeek = 0) { return this.control<{ published: boolean }>("schedule", { throughWeek }); }
+  publishRolloverSchedule() { return this.control<{ published: boolean }>("schedule", { seasonYear: rolloverSeasonYear }); }
   schedule(week: number) { return this.control<PublishedNflWeek>(`schedule/${week}`); }
   async publish(asOf: string, observations?: readonly ReplayObservation[]) {
     const poll = await this.control<{ operationalOutcome: string; events: number; offers: number }>("feed", { asOf, events: replaySnapshot(asOf, observations) });

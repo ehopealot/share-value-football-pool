@@ -8,7 +8,7 @@ import worker from "../../src/index.local";
 import type { Env } from "../../src/index";
 import { nflReplayPrefix, type ReplayAlarm } from "../../src/worker/nfl-season-replay-contract";
 import { replaySnapshot, type ReplayObservation } from "../../e2e/fixtures/nfl-season/feed";
-import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
+import { rolloverSeasonYear, weeks } from "../../e2e/fixtures/nfl-season/schedule";
 import { importReplayNflSchedule } from "../../src/odds/nfl-schedule";
 
 const bindings = env as unknown as Env & { REPLAY_POOL_DO: DurableObjectNamespace; POOL_BACKUP_SERVICE_TOKEN: string; POOL_PROJECTION_SERVICE_TOKEN: string };
@@ -77,6 +77,7 @@ export async function survivorFixture() {
   const read = (member: string, weekNo: number, season = "season") => call(member, `/survivor/seasons/${season}/weeks/${weekNo}`);
   const admin = (input: unknown, who = "ada") => call(who, "/survivor/seasons/season/resolutions", input);
   return { infrastructure: { db: local.DB, pools: local.POOL_DO, bucket: local.BACKUPS!, serviceToken: bindings.POOL_BACKUP_SERVICE_TOKEN }, poolId, ada, ben, stub, call, open, week, pick, read, slug, advance, draft, publish, schedule, drain, alarms, join, admin,
+    publishRolloverSchedule: () => control("schedule", { seasonYear: rolloverSeasonYear }),
     revise: (manifest: Parameters<typeof importReplayNflSchedule>[1]) => importReplayNflSchedule(local.DB, manifest),
     backup: () => stub.fetch("https://pool.internal/internal/audit-export", { headers: { "x-backup-service-token": bindings.POOL_BACKUP_SERVICE_TOKEN } }),
     projection: () => stub.fetch("https://pool.internal/internal/projection", { headers: { "x-projection-service-token": bindings.POOL_PROJECTION_SERVICE_TOKEN } }) };

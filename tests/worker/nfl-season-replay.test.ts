@@ -98,6 +98,45 @@ it("publishes the fixture calendar separately from provider snapshots and only l
   expect((await call("/__local-test/nfl-replay/schedule", {}, {}, "http://not-loopback.test")).status).toBe(404);
 }, 30_000);
 
+it("publishes only the fixed, unmapped rollover calendar on request without altering the original season", async () => {
+  await advance(weeks[0].publishAt);
+  const read = async (path: string) => await (await replay(path)).json() as PublishedNflWeek;
+  expect((await replay("schedule", { seasonYear: 2028 })).status).toBe(400);
+  expect((await replay("schedule", { seasonYear: 2027, throughWeek: 1 })).status).toBe(400);
+  expect((await replay("schedule/1?seasonYear=2027")).status).toBe(404);
+  expect(await (await replay("schedule", {})).json()).toEqual({ published: true });
+  const original = await read("schedule/1");
+  const nextInput = { seasonYear: 2027 };
+  expect(await (await replay("schedule", nextInput)).json()).toEqual({ published: true });
+  expect(await (await replay("schedule", nextInput)).json()).toEqual({ published: false });
+  expect(await read("schedule/1")).toEqual(original);
+  const next = await read("schedule/1?seasonYear=2027");
+  expect(next).toMatchObject({ seasonYear: 2027, week: 1, revision: 1 });
+  expect(next.games.map(({ id }) => id).sort()).toEqual(weeks[0].games.map(game => game.id.replace("2026", "2027")).sort());
+  expect(next.games.every(game => game.kickoff?.startsWith("2027-") && game.providerEventId === null && game.provider.state === "unmapped")).toBe(true);
+  expect(await read("schedule/18?seasonYear=2027")).toMatchObject({ seasonYear: 2027, week: 18 });
+  expect(await (await replay("evidence")).json()).toMatchObject({ events: [], offers: [] });
+});
+
+it("can sign up and authenticate four distinct players on one loopback IP without bypassing sessions", async () => {
+  const ids: string[] = [];
+  const headers = { "cf-connecting-ip": "127.0.0.44" };
+  for (const name of ["Ada", "Ben", "Cam", "Dee"]) {
+    const credentials = { email: `${name.toLowerCase()}-roster@replay.test`, password: "test-roster-password" };
+    const signup = await call("/api/auth/sign-up/email", { ...credentials, name }, headers);
+    expect(signup.status, await signup.clone().text()).toBe(200);
+    const login = await call("/api/auth/sign-in/email", credentials, headers);
+    expect(login.status, await login.clone().text()).toBe(200);
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const session = await (await call("/api/auth/get-session", undefined, { cookie })).json() as { user: { name: string; id: string } };
+    expect(session.user.name).toBe(name);
+    ids.push(session.user.id);
+  }
+  expect(new Set(ids).size).toBe(4);
+  expect((await call("/api/auth/sign-in/email", { email: "ada-roster@replay.test", password: "test-roster-password" }, headers)).status).toBe(429);
+  expect((await call("/api/pools", undefined, { "x-local-test-user": ids[0] })).status).toBe(401);
+});
+
 it("only drains actual registered alarms, refusing a missing required deadline without running pending work", async () => {
   const slug = "replay-negative";
   const at = weeks[0].publishAt;
