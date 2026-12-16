@@ -18,6 +18,11 @@ export type NflTeamId = keyof typeof franchises;
 const isTeam = (id: string): id is NflTeamId => Object.hasOwn(franchises, id);
 export const nflTeamId = z.custom<NflTeamId>(value => typeof value === "string" && isTeam(value), "Unknown NFL team ID");
 export const nflTeamName = (id: NflTeamId) => franchises[id];
+export function nflTeamByName(name: string): NflTeamId {
+  const id = Object.keys(franchises).find(id => isTeam(id) && franchises[id] === name);
+  if (!id || !isTeam(id)) throw new Error(`Unknown NFL team: ${name}`);
+  return id;
+}
 export const nflGameId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 export const nflWeekNumber = z.number().int().min(1).max(18);
 export const nflScheduleStatus = z.enum(["scheduled", "postponed", "cancelled", "no_contest"]);

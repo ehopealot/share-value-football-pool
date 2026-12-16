@@ -2,10 +2,20 @@
 
 The calendar is separate from Share's odds and betting week. No production calendar is bundled, no feed URL is assumed to supply official weeks, and no public, pool-admin, or production Worker import route exists. This is a runbook for a future authorized operator, **not** approval to write production data or enable Survivor creation. Phase 1B does not open pools or write pool snapshots.
 
+## Fetch the week assignments
+
+```sh
+npx tsx scripts/fetch-nfl-schedule.ts 2026 /tmp/nfl-2026-draft.json
+```
+
+Use the season's starting year. This operator command reads the 18 public [NFL.com weekly pages](https://www.nfl.com/schedules/2026/by-week/week-1) for official game IDs, designated teams and UTC kickoffs. It independently matches every week and ordered matchup against the [nflverse schedule](https://github.com/nflverse/nflverse-data/releases/tag/schedules) ([game ID format](https://nflreadr.nflverse.com/articles/dictionary_schedules.html)). It does not infer weeks from dates, odds or scores. The NFL's TBD times remain `null`, even when the other source supplies placeholders. The command stops on a changed page format, conflicting games, unknown statuses or incomplete season. No live app request depends on either website.
+
+The [2026 snapshot](nfl-2026-draft.json) is an example captured December 16, 2026: 272 matching games, 20 unannounced kickoffs (four in Week 17 and all of Week 18). It is **not** a production seed. Initial publication must precede the season opener. The command creates a new unsigned draft, never writes to D1, and cannot approve its own output. To refresh, compare against the prior calendar by official game ID; retain verified provider links and any reviewed status changes, and use the next revision. Never replace an existing revision with a fresh draft.
+
 ## Prepare and review the evidence
 
 1. Save the NFL's official **regular-season** schedule release and any later official updates for the named season. Record source references and retrieve dates. Keep the original evidence, normalized manifest, validation report, emitted SQL, and approval together in the operator record. Do not use replay data, a forecast, the odds board, or a provider's `postseason: false` flag to determine the slate. If the official evidence is incomplete or conflicting, stop and resolve it before publishing.
-2. Transcribe the **official week** and game IDs into `weeks` from the source checklist. Independently check the normalized `games` rows against that checklist: designated home/away (including overseas and other neutral sites), time zone/UTC instant, franchises, and statuses. Use the source's stable game ID when available. Otherwise assign one permanent, unambiguous ID per fixture and retain the source crosswalk; never use the kickoff, matchup, provider ID, or list position alone as identity. A rematch is a different game ID, even with identical sides. A postponed game keeps its original ID and week.
+2. Use the generated `weeks` and `games` instead of transcribing matchups. If the two sources disagree, resolve the discrepancy against the official release and updates. Check the normalized `games` rows against that evidence: designated home/away (including overseas and other neutral sites), time zone/UTC instant, franchises, and statuses. Use the source's stable game ID when available. Otherwise assign one permanent, unambiguous ID per fixture and retain the source crosswalk; never use the kickoff, matchup, provider ID, or list position alone as identity. A rematch is a different game ID, even with identical sides. A postponed game keeps its original ID and week.
 3. Have a second operator review both artifacts against the source. Record the reviewer, reference to that evidence, and the reason for the publication. Before wiring a production season, verify the schedule for that **actual** season and the provider identity crosswalk; tooling validates structure and D1 evidence, not the authenticity or independence of the review.
 
 The JSON file has exactly these fields:
