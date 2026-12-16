@@ -31,6 +31,7 @@ describe("table ribbons", () => {
     expect(corrections).toContain('className="table-ribbon">Eligible active-season wagers</h2>');
     expect(corrections).toContain('<table aria-label="Eligible active-season wagers">');
     expect(corrections).toContain('className="table-ribbon">Settlements and reversals</h3>');
+    expect(home).toContain('className="table-ribbon">Getting started</h2>');
     expect(home).toContain('className="table-ribbon">Your active memberships</h2>');
   });
 
