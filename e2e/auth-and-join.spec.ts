@@ -12,7 +12,7 @@ async function signUpAndConfirm(page: import("@playwright/test").Page, baseURL: 
 
 test("auto-verified account, pool entry, join, and closed-signup states use the isolated local Worker", async ({ page, browser, worker }) => {
   await page.goto(`${worker.baseURL}/`);
-  await expect(page.getByRole("heading", { name: "Private football pool" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your football pool" })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Create account" }).first()).toBeVisible();
   await page.goto(`${worker.baseURL}/pools/new`);
@@ -63,7 +63,7 @@ test("auto-verified account, pool entry, join, and closed-signup states use the 
   await page.goto(`${worker.baseURL}/`);
   await expect(page.getByRole("cell", { name: "Browser Pool" })).toBeVisible();
   await page.getByRole("button", { name: "Log out" }).click();
-  await expect(page.getByRole("heading", { name: "Private football pool" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your football pool" })).toBeVisible();
   await expect(page.getByText("Browser Pool")).toHaveCount(0);
 
   const memberContext = await browser.newContext();
