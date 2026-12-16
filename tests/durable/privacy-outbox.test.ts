@@ -229,6 +229,42 @@ it.each(["schedule", "provider", "commissioner"])("never reveals a pick or freez
   expect(after.slate.picks.map(pick => pick.memberId)).not.toContain(f.ben);
 });
 
+it.each(["membership mutation", "blocked restoration"] as const)("retains an opener's postponement observed during a %s", async path => {
+  const f = await survivorFixture();
+  const [, first] = f.week(1).games;
+  await f.publish(f.week(1).publishAt);
+  await f.schedule(1);
+  expect(await f.open()).toMatchObject({ status: 200 });
+  expect(await f.pick("ben", first, 0, "private-opener")).toMatchObject({ status: 200 });
+  const revise = (revision: number, canceled: boolean) => f.revise({ seasonYear: 2026, phase: "regular", revision,
+    review: { reference: "Official bulletin", reviewer: "Fixture", reason: canceled ? "Opener provisionally canceled" : "Opener restored" },
+    weeks: weeks.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id) })),
+    games: weeks.flatMap(week => week.games.map(game => ({ id: game.id, week: week.number, home: game.home, away: game.away,
+      kickoff: game.kickoff, status: canceled && game.id === first.id ? "cancelled" : "scheduled", providerEventId: week.number === 1 ? game.id : null }))) });
+  if (path === "blocked restoration") {
+    expect(await revise(3, true)).toEqual({ published: true });
+    await f.drain();
+  }
+  const postponed = { id: first.id, at: shift(first.kickoff, -45 * 60_000), status: "postponed" as const };
+  await f.publish(postponed.at, [postponed]);
+  if (path === "membership mutation") {
+    await f.join("cam"); // This is the only DO observation of the postponement.
+  } else {
+    expect(await revise(4, false)).toEqual({ published: true });
+    await f.drain();
+    const view = ReadSurvivorWeek.parse((await f.read("ada", 1)).body);
+    expect(view.slate.games.find(game => game.gameId === first.id)).toMatchObject({ result: { result: { status: "cancelled" } } });
+  }
+  await f.publish(first.kickoff); // Scoreless in_progress at the original kickoff.
+  await f.join("dee"); // Roster check on this command must agree with the following alarm's reveal check.
+  await f.drain();
+  for (const who of ["ada", "ben", "dee"]) {
+    expect(ReadSurvivorWeek.parse((await f.read(who, 1)).body)).toMatchObject({ rosterFrozenAt: null, slate: { picks: [] } });
+    expect(SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body).slates[0].picks).toEqual([]);
+  }
+  expect(ReadSurvivorWeek.parse((await f.read("ben", 1)).body).viewer.pick).toMatchObject({ gameId: first.id, revision: 1 });
+});
+
 it("publishes only frozen Survivor entries' picks while retaining excluded revisions in backup", async () => {
   const f = await survivorFixture();
   const [, first] = f.week(1).games;

@@ -316,6 +316,40 @@ it("requires an audited exception for a canceled last-game selection, without wa
   expect(after.slate.picks.map(row => row.memberId)).toEqual([f.ada]);
 });
 
+it("does not infer a replacement opportunity from a provider conflict repaired after lock", async () => {
+  const f = await survivorFixture();
+  const cam = await f.join("cam");
+  const [last, , conflict, earlier] = f.week(1).games;
+  const cutoff = f.week(1).games.filter(game => game.id !== last.id && game.id !== conflict.id).map(game => game.kickoff).sort().at(-1)!;
+  const reviewedKickoff = shift(cutoff, 60 * 60_000);
+  const cancellationAt = shift(cutoff, 30 * 60_000);
+  const repairAt = shift(reviewedKickoff, 45 * 60_000);
+  await f.publish(f.week(1).publishAt);
+  await f.schedule(1);
+  expect(await f.open()).toMatchObject({ status: 200 });
+  expect(await f.pick("ada", earlier, 0, "earlier-choice")).toMatchObject({ status: 200 });
+  expect(await f.pick("ben", last, 0, "last-choice")).toMatchObject({ status: 200 });
+  const kickoffs = { [conflict.id]: reviewedKickoff };
+  // The provider still has the old kickoff after the calendar flexes the game.
+  await reviseCancellations(f, 3, [], "Reviewed kickoff conflicts with the current provider", true, kickoffs);
+  await f.advance(cutoff);
+  await f.drain();
+  expect(ReadSurvivorWeek.parse((await f.read("ben", 1)).body).slate.games.find(game => game.gameId === conflict.id)).toMatchObject({ available: false });
+  await f.advance(cancellationAt);
+  await reviseCancellations(f, 4, [last.id], "Monday canceled while Sunday's later game was conflicted", true, kickoffs);
+  await f.publish(repairAt, [{ id: conflict.id, at: repairAt, commenceTime: reviewedKickoff, status: "in_progress" }]);
+  await f.drain();
+  const held = ReadSurvivorWeek.parse((await f.read("ben", 1)).body);
+  expect(held).toMatchObject({ slate: { missedAt: cutoff, withoutPick: [{ memberId: cam, grade: "miss" }] },
+    holds: [expect.objectContaining({ kind: "no_eligible_games", resolvedAt: null })] });
+  expect(held.standings.find(entry => entry.memberId === f.ben)).toMatchObject({ status: "alive" });
+  expect(await f.admin({ idempotencyKey: "waive-only-displaced", resolution: { action: "waive_misses", holdId: held.holds[0].id,
+    reason: "There was no selectable replacement after the cancellation" } })).toMatchObject({ status: 200 });
+  expect(ReadSurvivorWeek.parse((await f.read("ben", 1)).body).slate.withoutPick).toEqual(expect.arrayContaining([
+    { memberId: cam, grade: "miss" }, { memberId: f.ben, grade: "excused" }
+  ]));
+});
+
 it("uses the provider cancellation's effective time even if the first pool observation is a later repoll", async () => {
   const f = await survivorFixture();
   const cam = await f.join("cam");
@@ -393,6 +427,39 @@ it.each(["before", "after"] as const)("requires audited restoration of a settled
     expect(await read(2)).toMatchObject({ currentWeek: 2, viewer: { pick: { revision: 1, gameId: next.id } } });
     expect((await read(2)).standings.find(entry => entry.memberId === cam)).toMatchObject({ status: "alive" });
   }
+});
+
+it("does not restore a second game after a retained pick locks in the withdrawn downstream week", async () => {
+  const f = await survivorFixture();
+  const [, , other, d, e] = f.week(1).games;
+  const [last] = f.week(1).games;
+  const [, downstream] = f.week(2).games;
+  const priorFinal = f.week(1).games.filter(game => ![last.id, other.id].includes(game.id)).map(game => finalAt(game.id)).sort().at(-1)!;
+  const laterLock = shift(priorFinal, 2 * 60 * 60_000);
+  const kickoffs = { [other.id]: last.kickoff, [downstream.id]: laterLock };
+  await f.publish(f.week(1).publishAt);
+  await f.schedule(1);
+  expect(await f.open()).toMatchObject({ status: 200 });
+  expect(await f.pick("ada", d, 0, "first-ada")).toMatchObject({ status: 200 });
+  expect(await f.pick("ben", e, 0, "first-ben")).toMatchObject({ status: 200 });
+  await reviseCancellations(f, 3, [last.id, other.id], "Two games canceled before the replacement deadline", true, kickoffs);
+  await f.publish(priorFinal, [{ id: other.id, at: priorFinal, commenceTime: last.kickoff, status: "scheduled" }]);
+  await f.drain();
+  expect(await f.pick("ada", downstream, 0, "retain-after-rewind")).toMatchObject({ status: 200 });
+  await reviseCancellations(f, 4, [], "Both games restored before their reviewed lock", true, kickoffs);
+  await f.advance((await f.alarms())[0].deadline);
+  await f.drain();
+  const view = async (week: number) => ReadSurvivorWeek.parse((await f.read("ada", week)).body);
+  const holds = (await view(1)).holds.filter(hold => hold.kind === "schedule_restoration" && !hold.resolvedAt);
+  expect(holds.map(hold => hold.gameId).sort()).toEqual([last.id, other.id].sort());
+  const review = (gameId: string, action = "apply_correction") => f.admin({ idempotencyKey: `${action}-${gameId}`,
+    resolution: { action, holdId: holds.find(hold => hold.gameId === gameId)!.id, reason: "Reviewed the restoration and retained revisions" } });
+  expect(await review(last.id)).toMatchObject({ status: 200 });
+  expect(await view(2)).toMatchObject({ currentWeek: 1, slate: { openedAt: null }, viewer: { pick: { revision: 1, gameId: downstream.id } } });
+  await f.advance(laterLock);
+  expect(await review(other.id)).toMatchObject({ body: { code: "SURVIVOR_RESTORATION_DOWNSTREAM_LOCKED" } });
+  expect(await review(other.id, "keep_result")).toMatchObject({ status: 200 });
+  expect((await view(1)).slate.games.find(game => game.gameId === other.id)?.result).toMatchObject({ result: { status: "cancelled" } });
 });
 
 it("keeps a closed winner until the commissioner approves a restoration and the restored slate resolves", async () => {
@@ -740,14 +807,16 @@ it("excuses every historical absence of a reinstated member without excusing eli
   expect(await f.pick("cam", f.week(4).games[0], 0, "cam-4")).toMatchObject({ status: 200 });
 });
 
-it.each(["after grading", "at the cutoff"] as const)("preserves a genuine miss when the first of successive corrections arrives %s", async timing => {
+it.each(["after grading", "at the cutoff", "while the final game is postponed"] as const)("preserves a genuine miss when the first of successive corrections arrives %s", async timing => {
   const f = await survivorFixture();
   const cam = await f.join("cam");
   await twoWinningWeekOne(f);
   const game = f.week(1).games[4];
   expect(await f.pick("cam", game, 0, "cam-first")).toMatchObject({ status: 200 });
   await resolvedWeek(f, 1);
-  const [second] = f.week(2).games;
+  const [last, , early] = f.week(2).games;
+  const postponed = timing === "while the final game is postponed" ? [{ id: last.id, at: shift(early.kickoff, -45 * 60_000), status: "postponed" as const }] : [];
+  const second = postponed.length ? early : last;
   await f.publish(f.week(2).publishAt);
   await f.schedule(2);
   for (const who of ["ada", "ben"]) expect(await f.pick(who, second, 0, `${who}-second`)).toMatchObject({ status: 200 });
@@ -756,10 +825,10 @@ it.each(["after grading", "at the cutoff"] as const)("preserves a genuine miss w
     await resolvedWeek(f, 2);
     expect((await view()).slate.withoutPick).toEqual([{ memberId: cam, grade: "miss" }]);
   } else expect((await view()).slate.withoutPick).toEqual([]);
-  const firstCorrection = timing === "after grading" ? f.week(3).publishAt : lastKickoff(2);
+  const firstCorrection = timing === "after grading" ? f.week(3).publishAt : postponed.length ? early.kickoff : lastKickoff(2);
   for (const [index, [homeScore, awayScore]] of [[17, 20], [24, 21]].entries()) {
-    const at = shift(firstCorrection, index * 45 * 60_000);
-    await f.publish(at, [{ id: game.id, at, homeScore, awayScore }]);
+    const at = shift(index === 1 && postponed.length ? last.kickoff : firstCorrection, index * 45 * 60_000);
+    await f.publish(at, [...postponed, { id: game.id, at, homeScore, awayScore }]);
     await f.drain();
     const hold = (await view()).holds.find(hold => !hold.resolvedAt)!;
     expect(hold).toMatchObject({ kind: "correction_review", gameId: game.id });
@@ -767,6 +836,12 @@ it.each(["after grading", "at the cutoff"] as const)("preserves a genuine miss w
     if (index === 0) {
       expect((await view()).slate.withoutPick).toEqual([]);
       expect((await view()).standings.find(entry => entry.memberId === cam)).toMatchObject({ elimination: "loss", eliminatedWeek: 1 });
+      if (postponed.length) {
+        expect((await view()).slate.missedAt).toBeNull();
+        await f.advance(last.kickoff);
+        await f.drain();
+        expect((await view()).slate.missedAt).toBe(early.kickoff);
+      }
     }
   }
   expect((await view()).slate.withoutPick).toEqual([{ memberId: cam, grade: "miss" }]);
