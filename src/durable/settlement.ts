@@ -1,3 +1,4 @@
+import { systemClock, type Clock } from "../platform/clock";
 import { americanProfitMicros } from "../domain/odds";
 import { gradeLeg, gradeTeaser } from "../domain/grading";
 import type { LegGrade, TeaserLeg } from "../domain/types";
@@ -84,7 +85,7 @@ const updateObservedLegs = (sql: Sql, legs: readonly Row[], grades: readonly Leg
 };
 
 /** Applies final/corrected D1 results to accepted immutable ticket legs in active seasons. */
-export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], observedAt: ReadonlyMap<string, string> = new Map()): number {
+export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], observedAt: ReadonlyMap<string, string> = new Map(), clock: Clock = systemClock): number {
   const byEvent = new Map(results.map((result) => [resultKey(result.eventId, result.league), result]));
   let settled = 0;
   const applied: Array<{ wager: Row; source: FinalResultVersion[]; identity: Array<{ eventId: string; correctionVersion: string }>; priorResultVersion?: string }> = [];
@@ -137,8 +138,8 @@ export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], o
     sql.exec("UPDATE pool SET command_version = ?", version);
     sql.exec("UPDATE season SET command_version = ? WHERE id = (SELECT active_season_id FROM pool LIMIT 1)", version);
     for (const season of closed) sql.exec("UPDATE season SET command_version = ? WHERE id = ?", version, season.id);
-    for (const event of applied) enqueueOutbox(sql as SqlStorage, { eventId: crypto.randomUUID(), eventType: event.priorResultVersion ? "SettlementRegraded" : "SettlementApplied", version, payload: { poolId: String(pool.id), seasonId: String(event.wager.season_id), memberId: String(event.wager.owner_id), wagerId: String(event.wager.id), resultIdentity: event.identity, ...(event.priorResultVersion ? { priorResultVersion: event.priorResultVersion } : {}) } } as import("./outbox").PoolOutboxMessage);
-    for (const season of closed) enqueueOutbox(sql as SqlStorage, { eventId: crypto.randomUUID(), eventType: "SeasonClosed", version, payload: { poolId: String(pool.id), seasonId: season.id, closeReason: season.reason } });
+    for (const event of applied) enqueueOutbox(sql as SqlStorage, { eventId: crypto.randomUUID(), eventType: event.priorResultVersion ? "SettlementRegraded" : "SettlementApplied", version, payload: { poolId: String(pool.id), seasonId: String(event.wager.season_id), memberId: String(event.wager.owner_id), wagerId: String(event.wager.id), resultIdentity: event.identity, ...(event.priorResultVersion ? { priorResultVersion: event.priorResultVersion } : {}) } } as import("./outbox").PoolOutboxMessage, clock.now());
+    for (const season of closed) enqueueOutbox(sql as SqlStorage, { eventId: crypto.randomUUID(), eventType: "SeasonClosed", version, payload: { poolId: String(pool.id), seasonId: season.id, closeReason: season.reason } }, clock.now());
   }
   return settled;
 }

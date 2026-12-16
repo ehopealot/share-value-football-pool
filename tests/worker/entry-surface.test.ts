@@ -319,6 +319,21 @@ describe("production entrypoint composition", () => {
     await bindings.DB.exec("DELETE FROM projection_delivery; DELETE FROM projection_state; DELETE FROM membership_projection; DELETE FROM season_projection;");
   });
 
+  it("never exposes replay controls from the production Worker or PoolDO", async () => {
+    const origin = "http://127.0.0.1";
+    const productionEnv = { ...env as unknown as Env, BETTER_AUTH_SECRET: "test-only-auth-secret-that-is-long-enough", RESEND_API_KEY: "not-a-real-resend-key", NFL_SEASON_REPLAY: "1" };
+    const stub = bindings.POOL_DO.get(bindings.POOL_DO.idFromName("production-no-replay"));
+    for (const [method, path] of [["GET", "evidence"], ["POST", "time"], ["POST", "feed"], ["GET", "alarms"], ["POST", "alarms"]]) {
+      const url = `${origin}/__local-test/nfl-replay/${path}`;
+      expect((await worker.fetch!(new Request(url, { method }) as Parameters<NonNullable<typeof worker.fetch>>[0], productionEnv, {} as ExecutionContext)).status).toBe(404);
+    }
+    const doUrl = `${origin}/__local-test/nfl-replay/alarm`;
+    expect((await stub.fetch(doUrl)).status).toBe(404);
+    const doPost = await stub.fetch(doUrl, { method: "POST", body: "{}" });
+    expect(doPost.status).toBe(400);
+    expect(await doPost.json()).toEqual({ code: "INVALID_COMMAND" });
+  });
+
   it("drains a delivered outbox message through the queue handler into D1 projections", async () => {
     const poolId = `composition-${crypto.randomUUID()}`;
     const initialize = await bindings.POOL_DO.get(bindings.POOL_DO.idFromName(poolId)).fetch("https://pool.test/command", { method: "POST", body: JSON.stringify({ type: "InitializePool", commandId: "init", poolId, slug: poolId, creatorId: "owner", creatorName: "Owner", poolName: "Composition Pool", password: "correct-password" }) });

@@ -1,3 +1,4 @@
+import { systemClock, type Clock } from "../platform/clock";
 import type { PoolCommand } from "../durable/pool-commands";
 import type { PoolRegistry } from "../services/pool-registry";
 import { revalidateWagerOffers } from "./offer-quotes";
@@ -9,7 +10,7 @@ export class PoolCommandError extends Error {
 
 /** Resolves a D1 discovery record then forwards an already-authenticated command to its authoritative PoolDO. */
 export class PoolCommandRouter {
-  constructor(private readonly registry: PoolRegistry, private readonly pools: DurableObjectNamespace, private readonly db?: D1Database) {}
+  constructor(private readonly registry: PoolRegistry, private readonly pools: DurableObjectNamespace, private readonly db?: D1Database, private readonly contestClock: Clock = systemClock) {}
 
   async send(slug: string, command: PoolCommand): Promise<Record<string, unknown>> {
     let record: Awaited<ReturnType<PoolRegistry["getBySlug"]>>;
@@ -18,7 +19,7 @@ export class PoolCommandRouter {
     if (!record || record.status !== "ready") throw new Error("POOL_NOT_AVAILABLE");
     if (command.type === "PlaceStraightWager" || command.type === "PlaceTeaserWager" || command.type === "PlaceParlayWager") {
       if (!this.db) throw new Error("MARKET_UNAVAILABLE");
-      await revalidateWagerOffers(this.db, command);
+      await revalidateWagerOffers(this.db, command, this.contestClock.now());
     }
     let response: Response;
     try {

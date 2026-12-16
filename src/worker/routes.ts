@@ -1,3 +1,4 @@
+import { systemClock, type Clock } from "../platform/clock";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { normalizeSlug, PoolRegistry } from "../services/pool-registry";
@@ -30,6 +31,7 @@ export type RouteDependencies = {
   poolJoinNotifier?: PoolJoinNotifier;
   /** Local composition can renew its deterministic board before an authenticated odds read. */
   beforeOddsRead?: () => Promise<void>;
+  contestClock?: Clock;
   /** Best-effort live refresh; failures leave the existing placement checks authoritative. */
   refreshPlacementOdds?: (leagues: League[]) => Promise<ProviderEvent[] | void>;
   placementRefreshLimiter?: RateLimiter;
@@ -67,7 +69,8 @@ const legacyMessageBoardReplyReplayResponse = z.object({ commandVersion: decimal
 /** Installs authenticated pool reads and mutations, including wagers, exports, and message-board routes. */
 export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): void {
   const registry = new PoolRegistry(dependencies.db, new DurablePoolCommandClient(dependencies.pools), dependencies.commandAuthenticatorKey);
-  const router = new PoolCommandRouter(registry, dependencies.pools, dependencies.db);
+  const contestClock = dependencies.contestClock ?? systemClock;
+  const router = new PoolCommandRouter(registry, dependencies.pools, dependencies.db, contestClock);
   const limiter = dependencies.limiter ?? new RateLimiter();
   const placementRefreshLimiter = dependencies.placementRefreshLimiter ?? new RateLimiter(10, 60_000);
   const matchupDetailsLimiter = dependencies.matchupDetailsLimiter ?? new RateLimiter(30, 60_000);
@@ -196,7 +199,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     const slug = c.req.param("slug");
     if (!slug) return jsonError(c, "INVALID_REQUEST");
     ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
-    const now = new Date();
+    const now = contestClock.now();
     // Final scores bridge the interval between provider finalization and ticket settlement.
     const { results } = await dependencies.db.prepare("SELECT id AS eventId, home_score AS home, away_score AS away FROM sports_event WHERE omitted_at IS NULL AND status IN ('in_progress', 'final') AND starts_at BETWEEN ? AND ? AND home_score IS NOT NULL AND away_score IS NOT NULL")
       .bind(new Date(now.getTime() - 7 * 86400_000).toISOString(), now.toISOString()).all();
@@ -251,7 +254,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
     /** Started and finished events also serve pregame detail fields, so status is not a filter; ESPN state decides the page's view. */
     const event = await dependencies.db.prepare("SELECT id, league, home_team, away_team, starts_at FROM sports_event WHERE id = ?").bind(eventId).first<{ id: string; league: string; home_team: string; away_team: string; starts_at: string }>();
-    const activeWeek = weekStartOf(new Date()).toISOString();
+    const activeWeek = weekStartOf(contestClock.now()).toISOString();
     if (!event || (event.league !== "nfl" && event.league !== "ncaaf") || !inWeek(event.starts_at, activeWeek)) return jsonError(c, "MATCHUP_NOT_AVAILABLE", 404);
     if (!matchupDetailsLimiter.allow(`matchup:${user.id}`)) return jsonError(c, "RATE_LIMITED", 429);
     const matchup = await lookupEspnMatchup({ league: event.league, startsAt: event.starts_at, awayTeam: event.away_team, homeTeam: event.home_team }, { cache: dependencies.matchupCache, fetcher: dependencies.matchupFetcher, cacheScope: dependencies.matchupCacheScope });
@@ -267,7 +270,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
     await dependencies.beforeOddsRead?.();
     const league = c.req.query("league"); const market = c.req.query("market"); const date = c.req.query("date");
-    const clauses = ["e.status = 'scheduled'", "e.starts_at > ?"]; const values: string[] = [new Date().toISOString()];
+    const clauses = ["e.status = 'scheduled'", "e.starts_at > ?"]; const values: string[] = [contestClock.now().toISOString()];
     if (league === "nfl" || league === "ncaaf") { clauses.push("e.league = ?"); values.push(league); }
     if (market === "spread" || market === "total" || market === "moneyline") { clauses.push("o.market = ?"); values.push(market); }
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) { clauses.push("substr(e.starts_at, 1, 10) = ?"); values.push(date); }
@@ -278,7 +281,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     type BoardOfferRow = { id: string; league: string; home_team: string; away_team: string; starts_at: string; market: string; canonical_book: string; retrieved_at: string; offer_version: string; payload_json: string };
     const offers = offersResult.results as BoardOfferRow[];
     const ingestion = ingestionResult.results.length === 1 ? ingestionResult.results[0] as { last_polled_at: string | null; last_success_at: string | null; last_error: string | null } : undefined;
-    const now = new Date();
+    const now = contestClock.now();
     const decoded = offers.map((offer) => {
       try { return { offer, payload: decodeStoredOffer(offer.payload_json, { market: offer.market as "spread" | "total" | "moneyline", canonicalBook: offer.canonical_book, homeTeam: offer.home_team, awayTeam: offer.away_team }) }; }
       catch { return null; }
@@ -328,7 +331,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
         try { liveEvents = await dependencies.refreshPlacementOdds(leagues); }
         catch { report(c, { kind: "odds_update", scope: "global" }); console.warn({ event: "placement_odds_refresh_failed", fallback: "stored_offer_checks" }); }
         // Confirmed drift is not a provider failure and must never be swallowed.
-        if (liveEvents) revalidateLiveWagerOffers(command, liveEvents);
+        if (liveEvents) revalidateLiveWagerOffers(command, liveEvents, contestClock.now());
       }
       return c.json(await router.send(slug, command));
     }
@@ -345,7 +348,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
       : kind === "teasers" ? { ...common, type: "PlaceTeaserWager" as const, teaserPoints: data.teaserPoints, legs: data.legs }
       : { ...common, type: "PlaceParlayWager" as const, legs: data.legs };
     let canonical: any;
-    try { canonical = await canonicalizeWagerQuote(dependencies.db, seed); }
+    try { canonical = await canonicalizeWagerQuote(dependencies.db, seed, contestClock.now()); }
     catch (error) {
       if (!dependencies.refreshPlacementOdds || !(error instanceof Error) || !["MARKET_STALE", "MARKET_UNAVAILABLE"].includes(error.message)) throw error;
       const legs = seed.type === "PlaceStraightWager" ? [seed.leg] : seed.legs;
@@ -359,10 +362,10 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
       catch { report(c, { kind: "odds_update", scope: "global" }); throw error; }
       // A refresh must actually publish fresh, valid evidence. Changed versions still
       // require another review; never quote stale inputs just to reach placement.
-      canonical = await canonicalizeWagerQuote(dependencies.db, seed);
+      canonical = await canonicalizeWagerQuote(dependencies.db, seed, contestClock.now());
       // Superseded publication can leave fresh cached bytes behind. Live evidence,
       // including an empty result, must still veto unavailable or changed terms.
-      if (liveEvents !== undefined) revalidateLiveWagerOffers(canonical, liveEvents);
+      if (liveEvents !== undefined) revalidateLiveWagerOffers(canonical, liveEvents, contestClock.now());
     }
     if (!quoteRequestMatchesCanonical(data, canonical)) throw new QuoteLineChangedError();
     const view = ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
@@ -381,7 +384,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
     /** Live and finished events both serve box state, so unlike the details route the DB status is not a filter here. */
     const event = await dependencies.db.prepare("SELECT id, league, home_team, away_team, starts_at FROM sports_event WHERE id = ?").bind(eventId).first<{ id: string; league: string; home_team: string; away_team: string; starts_at: string }>();
-    const activeWeek = weekStartOf(new Date()).toISOString();
+    const activeWeek = weekStartOf(contestClock.now()).toISOString();
     if (!event || (event.league !== "nfl" && event.league !== "ncaaf") || !inWeek(event.starts_at, activeWeek)) return jsonError(c, "MATCHUP_NOT_AVAILABLE", 404);
     if (!matchupDetailsLimiter.allow(`matchup:${user.id}`)) return jsonError(c, "RATE_LIMITED", 429);
     const box = await lookupEspnBoxScore({ league: event.league, startsAt: event.starts_at, awayTeam: event.away_team, homeTeam: event.home_team }, { cache: dependencies.matchupCache, fetcher: dependencies.matchupFetcher, cacheScope: dependencies.matchupCacheScope });
@@ -402,7 +405,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     if (!slug || !eventId) return jsonError(c, "MATCHUP_NOT_AVAILABLE", 404);
     ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
     const event = await dependencies.db.prepare("SELECT id, league, home_team, away_team, starts_at FROM sports_event WHERE id = ?").bind(eventId).first<{ id: string; league: string; home_team: string; away_team: string; starts_at: string }>();
-    const activeWeek = weekStartOf(new Date()).toISOString();
+    const activeWeek = weekStartOf(contestClock.now()).toISOString();
     if (!event || (event.league !== "nfl" && event.league !== "ncaaf") || !inWeek(event.starts_at, activeWeek)) return jsonError(c, "MATCHUP_NOT_AVAILABLE", 404);
     if (!matchupDetailsLimiter.allow(`matchup:${user.id}`)) return jsonError(c, "RATE_LIMITED", 429);
     /** Every leg on this event is revealed by now (started games reveal other members' legs), so attribution is complete. */

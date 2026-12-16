@@ -3,6 +3,8 @@ import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
 import { cards, rosters } from "../../e2e/fixtures/nfl-season/actions";
 import { results, survivorWipeoutResult } from "../../e2e/fixtures/nfl-season/results";
 import { checkWeek, expectedWeek, survivorBeforeLastFinal } from "../../e2e/fixtures/nfl-season/answers";
+import { replaySnapshot } from "../../e2e/fixtures/nfl-season/feed";
+import { playerVariants, replayVariants } from "../../e2e/fixtures/nfl-season/variations";
 
 const games = weeks.flatMap(w => w.games);
 
@@ -40,6 +42,38 @@ describe("synthetic NFL calendar", () => {
       }
     }
     expect(results.at(-1)?.gameId).toBe(weeks[17].games[0].id);
+  });
+});
+
+describe("as-of replay variants", () => {
+  it("keeps delayed and void games in the complete feed without leaking baseline finals", () => {
+    const [postponed, rescheduled, resumed, final] = replayVariants.postponed;
+    const read = (at: string) => replaySnapshot(at, replayVariants.postponed).find(event => event.id === postponed.id);
+    expect(read(postponed.at)).toMatchObject({ status: "postponed", commenceTime: weeks[0].games[2].kickoff });
+    expect(read(rescheduled.at)).toMatchObject({ status: "scheduled", commenceTime: rescheduled.commenceTime });
+    expect(read(resumed.at)).toMatchObject({ status: "in_progress" });
+    expect(read(results.find(result => result.gameId === postponed.id)!.at)).not.toHaveProperty("homeScore");
+    expect(read(final.at)).toMatchObject({ status: "final", homeScore: 24, awayScore: 21 });
+    const [voided] = replayVariants.void;
+    const snapshot = replaySnapshot(weeks[1].publishAt, replayVariants.void);
+    const baseline = replaySnapshot(weeks[1].publishAt);
+    expect(snapshot.map(event => event.id)).toEqual(baseline.map(event => event.id));
+    expect(snapshot.find(event => event.id === voided.id)).toMatchObject({ status: "no_contest" });
+    expect(snapshot.find(event => event.id === voided.id)).not.toHaveProperty("awayScore");
+    expect(baseline.find(event => event.id === voided.id)).toMatchObject({ status: "final", awayScore: 17 });
+  });
+
+  it("pins player edge cases at the actual game and proposed contest cutoffs", () => {
+    const [a, b, , , , f] = weeks[0].games;
+    expect(playerVariants.repeatTeam.team).toBe(cards(weeks[0], "survivor", "Ada")[0].team);
+    expect(weeks[1].games.find(game => game.id === playerVariants.repeatTeam.gameId)?.home).toBe(a.home);
+    expect(playerVariants.sixthAtsPick.gameId).toBe(f.id);
+    expect(cards(weeks[0], "superContest", "Ada").map(pick => pick.gameId)).not.toContain(f.id);
+    expect(playerVariants.duplicateGame).toMatchObject({ gameId: a.id, team: a.away });
+    expect(playerVariants.partialCard.omitGameId).toBe(a.id);
+    expect(playerVariants.missedThursday).toMatchObject({ omitGameId: b.id, lateAttemptAt: b.kickoff });
+    expect(playerVariants.saturdayBoundary).toMatchObject({ gameId: a.id, before: "2026-09-12T19:59:59.999Z", at: "2026-09-12T20:00:00.000Z" });
+    expect(playerVariants.lastSecondEdit).toMatchObject({ gameId: b.id, before: "2026-09-11T00:19:59.999Z", at: b.kickoff });
   });
 });
 
