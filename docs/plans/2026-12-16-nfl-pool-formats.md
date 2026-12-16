@@ -31,6 +31,39 @@ The order, NFL-only scope and weekly ATS pick counts are requirements. The follo
 
 Use separate PRs against `main` for the steps below. For each step write the indicated failing tests first, run them, implement, rerun and commit. Keep new formats unavailable at pool creation until their own acceptance gate passes. Do not wait for ATS work to release Survivor.
 
+### 0. Build a repeatable full-season E2E test before the first format
+
+**Deliverable:** One synthetic 18-week NFL season, a scripted set of player actions for all three formats, and an independent answer key. Build the fixture, clock, replay driver and checks first. Phase 0 can prove the harness works; it cannot prove a format works before that format exists. Each subsequent phase must connect its real UI and backend to this same season before launch.
+
+**0A. Define the season and the answers before writing the grading code.**
+
+- [ ] Create `e2e/fixtures/nfl-season/` with separate schedule/line inputs, timed result updates, member action scripts and reviewed expected outcomes. Use fixed timestamps, stable game/team IDs and no live services. Validate 32 teams, 18 weeks, 272 games, 17 games and one bye per team, no team playing twice in a week. Include 16-game and 13-game weeks, Thursday, international, Sunday and Monday kickoffs and a daylight-saving transition. Do not make the future results or answer key available to the app.
+- [ ] Use the following five game slots each week (different matchups; scores shown home first). Ada picks the indicated sides in both ATS pools; Ben picks the opposite sides. Keep these fixed examples simple enough to check by hand.
+
+| Game | Frozen home line | Final | Ada's side | Expected grade | Points |
+|---|---:|---:|---|---|---:|
+| A | −3 | 27–20 | Home −3 | Win | 1 |
+| B | −2½ | 17–21 | Away +2½ | Win | 1 |
+| C | −3 | 24–21 | Home −3 | Push | ½ |
+| D | +3½ | 20–17 | Home +3½ | Win | 1 |
+| E | −6½ | 24–21 | Home −6½ | Loss despite winning outright | 0 |
+
+- [ ] **Super Contest:** Ada goes 3–1–1 for 3½ each week; Ben goes 1–3–1 for 1½. Assert exactly 90 graded selections each and final totals **63 vs 27**. **Picks:** For the other 182 games, use home −1½, final 24–20, Ada home and Ben away. Assert 272 grades each, **245 vs 27** points. A 13-game week gives Ada 11½ and Ben 1½. In both formats verify each player's actual named team, line, grade and running points, not just the winner.
+- [ ] **Survivor:** Schedule a different home team in slot A every week. Ada takes A all 18 weeks. Ben takes A through Week 17, then the home loser in B in Week 18 (reserve a team he hasn't used). Cam misses Week 1, Dee takes the home loser in B in Week 1. Expect two survivors through Week 17, then Ada alone after Week 18. Verify elimination reason/week and used-team lists. Ensure a previously used team is available for an attempted illegal repeat in a later week.
+- [ ] In `tests/fixtures/nfl-season.test.ts`, verify the schedule and reconcile the answer key with those fixed totals. Expected grades come from the fixture, never production grading, standings or pick validators. Prove the checker fails on a deliberately incorrect grade, missing pick, duplicate and wrong elimination week. Report format, week, player, game, expected and actual on failure.
+
+**0B. Drive the real application with controlled time and results.**
+
+- [ ] Reuse `e2e/fixtures/local-worker.ts` for fresh isolated storage. Extend `src/worker/test-controls.ts` and `src/durable/local-pool-do.ts` only on the local path: the current clock changes reads only and the result control accepts two event IDs. Allow the known season fixtures, disable automatic fixture renewal during replay, and supply one simulated contest time for publication, pick validation, reveals, scheduled work and UI. Keep real auth/session time separate. Test that production exposes none of these controls.
+- [ ] Add `e2e/nfl-season.spec.ts` and a `test:e2e:nfl-season` script in `package.json`. Start with a harness smoke case: advance through all 18 weeks, ingest synthetic inputs through the normal provider boundary and verify the published evidence and time transitions. Control only external facts, time and due work. Never insert picks, grades, standings or winners into storage. No real-time sleeps or calendar dependency.
+- [ ] As each format lands, use separate authenticated Playwright sessions for commissioner and players. Create, join and open through the app. Each week submit Ada's full card through the UI, reload to verify persistence and use normal authenticated requests for bulk opponent submissions. Advance across deadlines, check another member's and commissioner's visibility, inject scores, run due alarms and compare **every** saved pick, grade, weekly total, season total and rank or survival status to the answer key. Verify final closure, archived standings and clean next-season entries. Repeat on fresh storage with identical outcomes.
+- [ ] Add isolated variations to the same schedule so the baseline stays auditable: repeat team, Survivor tie and wipeout, sixth ATS pick, duplicate game, partial card, missed Thursday, Saturday boundary, last-second edit, moving line, postponement, void, corrected score and duplicate alarm. Pin the expected rejection or exact changed grade and downstream standings for each. Example: correct game C to 25–21 before the next week opens; Ada gains ½ and Ben loses ½ in both ATS pools exactly once. Replaying that result must change nothing.
+
+**0C. Make the replay a release requirement.**
+
+- [ ] Document `npm run test:e2e:nfl-season` for a full run and `npm run test:e2e:nfl-season -- --grep 'Survivor'` for a focused run once wired. In CI explicitly require the harness and each delivered format; missing or skipped required cases fail the gate. Save a per-week comparison report and failure trace. Phase 0 passes on fixture validation, intentional mismatch detection and the 18-week harness smoke case only. Do not report unimplemented formats as tested.
+- [ ] Phase 1 requires the Survivor replay; Phase 2 requires Survivor and Super Contest; Phase 3 requires all three against identical game inputs, including a shared-account check that entries and grades stay isolated across pools. Run these alongside the existing Share regressions. If approved rules change, review the expected answers before changing the app, never regenerate them from observed app output.
+
 ### 1. Survivor — build the first complete weekly pool
 
 **1A. Separate format from Share accounting.**
@@ -56,7 +89,7 @@ Use separate PRs against `main` for the steps below. For each step write the ind
 
 - [ ] Update `src/web/pages/NewPoolPage.tsx`, `src/web/components/Layout.tsx`, `src/web/router.tsx`, `src/web/api.ts` and the existing overview, rules, season admin and history pages. Use the current ribbons and tables. Add `src/web/pages/WeeklyPicksPage.tsx` with the week, matchup, kickoff, available/used teams, saves and confirmation. Show survivor counts, picks by week and elimination reasons in standings. Eliminated members can follow along. Hide share-only links and controls.
 - [ ] Centralize reveal filtering in `src/durable/views.ts`. Check member, commissioner, archive, export, activity and projection paths. Extend `src/services/audit-export.ts` and `docs/restore-drill-runbook.md` for new records; verify full infrastructure recovery separately from redacted member exports. Add `tests/durable/privacy-outbox.test.ts` cases before and at kickoff.
-- [ ] **Release gate:** In fixtures, run a private pool from signup through two weeks, correction, elimination, final standings and next season. Verify that a player cannot replace a started pick and a commissioner cannot view it early. Confirm a legacy Share season still opens, accepts wagers and settles. Enable Survivor creation only after green CI.
+- [ ] **Release gate:** Pass the full Phase 0 Survivor replay from signup through Week 18, including separate correction and elimination cases, final standings and next season. Verify that a player cannot replace a started pick and a commissioner cannot view it early. Confirm a legacy Share season still opens, accepts wagers and settles. Enable Survivor creation only after green CI.
 
 ### 2. Vegas Super Contest — introduce ATS once
 
@@ -69,13 +102,13 @@ Use separate PRs against `main` for the steps below. For each step write the ind
 
 - [ ] Introduce `SUPER_CONTEST_V1` and `src/domain/ats.ts`. Reuse spread grading in `src/domain/grading.ts` with the selected side’s signed line; store integer half-points (2/1/0). Test home −3 winning by 3 = push, away +3 losing by 2 = cover, pick’em, fractional spreads and corrected scores. Recompute totals from unique effective grades, not repeated increments.
 - [ ] Extend the weekly command, view and page from Survivor. Permit partial saves, reject a sixth game or opposing sides on one game, preserve every locked slot across edits, and enforce the Saturday cutoff server-side. Show “3 of 5 saved”, each frozen number, the deadline, weekly W–L–P, misses and season points. Explain missing-pick consequences before cutoff.
-- [ ] **Release gate:** `tests/durable/super-contest.test.ts` and browser CI cover Thursday lock, Saturday cutoff, hidden Sunday selections, a moving line, a four-pick week, a corrected final and tied season leaders. Verify 3 wins, 1 push and 1 loss = 3½ points. Release separately after Survivor regression checks.
+- [ ] **Release gate:** Pass both full-season replays. `tests/durable/super-contest.test.ts` and browser CI cover Thursday lock, Saturday cutoff, hidden Sunday selections, a moving line, a four-pick week, a corrected final and tied season leaders. Verify 3 wins, 1 push and 1 loss = 3½ points. Release separately after Survivor regression checks.
 
 ### 3. Picks — expand the ATS card to every game
 
 - [ ] Add `PICKS_V1` as a second policy in `src/domain/ats.ts`, not a second line feed or scoring engine. Required selections equal the complete verified weekly game set, never a fixed 16 or the subset currently carrying odds. Require a valid frozen line for every eligible game. Flag and resolve missing lines before publication; if impossible, publish an explicit, audited exception to all players before opening rather than silently shrinking the slate.
 - [ ] Reuse `src/durable/pick-commands.ts` and `src/web/pages/WeeklyPicksPage.tsx`. Remove the five-slot ceiling and Saturday cutoff only for Picks. Group by kickoff, show remaining games, allow partial saves, and keep later games editable after earlier ones lock. On a stale save, preserve confirmed choices and let the member retry only unlocked changes. Show weekly and cumulative points with missed games separate from losses.
-- [ ] **Release gate:** `tests/durable/all-games-picks.test.ts` covers a 13-game bye week, full 16-game week, missing line, international kickoff, reschedule, duplicate side, incomplete card, correction and season rollover. Verify a missed Thursday game does not block Sunday picks, and Super Contest still rejects six. Enable Picks after all four formats pass CI.
+- [ ] **Release gate:** Pass all three full-season replays. `tests/durable/all-games-picks.test.ts` covers a 13-game bye week, full 16-game week, missing line, international kickoff, reschedule, duplicate side, incomplete card, correction and season rollover. Verify a missed Thursday game does not block Sunday picks, and Super Contest still rejects six. Enable Picks after all four formats pass CI.
 
 ## Verification and rollout
 
