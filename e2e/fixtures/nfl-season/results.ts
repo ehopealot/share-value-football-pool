@@ -7,3 +7,6 @@ export const results = weeks.flatMap(week => week.games.map((game, slot) => {
   const at = new Date(Date.parse(game.kickoff) + 4 * 3_600_000).toISOString();
   return { at, gameId: game.id, homeScore, awayScore };
 })).sort((a, b) => a.at.localeCompare(b.at));
+
+// Replace only Week 18 slot A in an isolated Survivor wipeout run.
+export const survivorWipeoutResult = { ...results.find(result => result.gameId === weeks[17].games[0].id)!, homeScore: 20, awayScore: 27 };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
 import { cards, rosters } from "../../e2e/fixtures/nfl-season/actions";
-import { results } from "../../e2e/fixtures/nfl-season/results";
+import { results, survivorWipeoutResult } from "../../e2e/fixtures/nfl-season/results";
 import { checkWeek, expectedWeek, survivorBeforeLastFinal } from "../../e2e/fixtures/nfl-season/answers";
 
 const games = weeks.flatMap(w => w.games);
@@ -93,7 +93,12 @@ describe("scripted cards vs independent answer key", () => {
           used.set(member, [...(used.get(member) ?? []), pick.team]);
           expect(answers.picks).toContainEqual({ member, ...pick, grade: result.homeScore > result.awayScore ? "win" : "loss" });
         }
-        expect(answers.standings).toContainEqual(expect.objectContaining({ member, used: used.get(member) ?? [] }));
+        const eliminatedWeek = member === "Cam" || member === "Dee" ? 1 : member === "Ben" && week.number === 18 ? 18 : null;
+        expect(answers.standings).toContainEqual({
+          member, used: used.get(member) ?? [], eliminatedWeek,
+          status: eliminatedWeek !== null ? "eliminated" : week.number === 18 ? "winner" : "alive",
+          reason: eliminatedWeek === null ? null : member === "Cam" ? "miss" : "loss"
+        });
       }
     }
     expect(weeks[1].games.some(g => g.home === weeks[0].games[0].home)).toBe(true);
@@ -110,8 +115,14 @@ describe("replay comparison", () => {
     const pick = actual.picks[0];
     const where = new RegExp(`picks week 5.*${pick.member}.*${pick.gameId}`);
     expect(() => checkWeek("picks", 5, { ...actual, picks: actual.picks.slice(1) })).toThrow(where);
-    expect(() => checkWeek("picks", 5, { ...actual, picks: [...actual.picks, pick] })).toThrow(where);
-    expect(() => checkWeek("picks", 5, { ...actual, standings: [...actual.standings, { ...actual.standings[0], member: "Extra" }] })).toThrow(/Extra/);
+    const conflicting = { ...pick, grade: "push" };
+    expect(() => checkWeek("picks", 5, { ...actual, picks: [...actual.picks, conflicting] })).toThrow(
+      `duplicate ${pick.member} ${pick.gameId} expected [${JSON.stringify(pick)}], actual [${JSON.stringify(pick)},${JSON.stringify(conflicting)}]`
+    );
+    const extra = { ...actual.standings[0], member: "Extra" };
+    expect(() => checkWeek("picks", 5, { ...actual, standings: [...actual.standings, extra] })).toThrow(
+      `unexpected Extra expected [], actual [${JSON.stringify(extra)}]`
+    );
     pick.grade = "push";
     expect(() => checkWeek("picks", 5, actual)).toThrow(where);
   });
@@ -119,7 +130,7 @@ describe("replay comparison", () => {
   it("rejects an extra game, a changed line and an incorrect cumulative score", () => {
     const actual = expectedWeek("superContest", 18);
     const extra = { ...actual.picks[0], gameId: "sim-2026-18-F" };
-    expect(() => checkWeek("superContest", 18, { ...actual, picks: [...actual.picks, extra] })).toThrow(/unexpected Ada sim-2026-18-F/);
+    expect(() => checkWeek("superContest", 18, { ...actual, picks: [...actual.picks, extra] })).toThrow(/unexpected Ada sim-2026-18-F expected \[\], actual .*sim-2026-18-F/);
     actual.picks[0].line = 3;
     expect(() => checkWeek("superContest", 18, actual)).toThrow(/Ada sim-2026-18-A.*expected.*actual/);
     actual.picks[0].line = -3;
@@ -129,8 +140,29 @@ describe("replay comparison", () => {
 
   it("rejects the wrong elimination week and premature winner", () => {
     const actual = expectedWeek("survivor", 18);
-    expect(() => checkWeek("survivor", 18, actual, "beforeLastFinal")).toThrow(/survivor week 18.*Ada/);
+    checkWeek("survivor", 18, survivorBeforeLastFinal, "beforeLastFinal");
+    survivorBeforeLastFinal.standings[0].status = "winner";
+    try {
+      expect(() => checkWeek("survivor", 18, survivorBeforeLastFinal, "beforeLastFinal")).toThrow(/survivor week 18.*standings.*Ada.*pending.*winner/);
+    } finally {
+      survivorBeforeLastFinal.standings[0].status = "pending";
+    }
     actual.standings[1].eliminatedWeek = 17;
     expect(() => checkWeek("survivor", 18, actual)).toThrow(/survivor week 18.*Ben/);
+  });
+
+  it("checks the isolated Week 18 wipeout under the proposed shared-win rule", () => {
+    const actual = expectedWeek("survivor", 18);
+    const [ada, ben] = actual.picks;
+    const baselineFinal = results.find(r => r.gameId === ada.gameId)!;
+    expect(baselineFinal.homeScore).toBeGreaterThan(baselineFinal.awayScore);
+    expect(survivorWipeoutResult).toEqual({ ...baselineFinal, homeScore: 20, awayScore: 27 });
+    expect(results.find(r => r.gameId === ben.gameId)).toMatchObject({ homeScore: 17, awayScore: 21 });
+    ada.grade = "loss";
+    actual.standings[0].eliminatedWeek = 18;
+    actual.standings[0].reason = "loss";
+    expect(() => checkWeek("survivor", 18, actual, "wipeoutSharedWin")).toThrow(/survivor week 18.*standings.*Ada|survivor week 18.*standings.*Ben/);
+    actual.standings[1].status = "winner";
+    checkWeek("survivor", 18, actual, "wipeoutSharedWin");
   });
 });

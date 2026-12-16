@@ -25,24 +25,28 @@ function atsAnswers(week: Week, allGames: boolean) {
 }
 
 const winningTeams = "TEN LAR LAC CAR DAL TB DEN CLE SF JAX HOU DET PIT LV CIN CHI MIA IND".split(" ");
-function survivorAnswers(week: Week, pending = false) {
+type Checkpoint = "final" | "beforeLastFinal" | "wipeoutSharedWin";
+function survivorAnswers(week: Week, checkpoint: Checkpoint = "final") {
+  const pending = checkpoint === "beforeLastFinal";
+  // A fixture for the proposed shared-win rule, not confirmation of product policy.
+  const wipeout = checkpoint === "wipeoutSharedWin";
   const n = week.number;
   const last = n === 18;
   const used = winningTeams.slice(0, n);
   const picks = [
-    { member: "Ada", gameId: week.games[0].id, team: used[n - 1], grade: pending ? "pending" : "win" },
+    { member: "Ada", gameId: week.games[0].id, team: used[n - 1], grade: pending ? "pending" : wipeout ? "loss" : "win" },
     { member: "Ben", gameId: week.games[last ? 1 : 0].id, team: last ? "ATL" : used[n - 1], grade: last ? "loss" : "win" },
   ];
   if (n === 1) picks.push({ member: "Dee", gameId: week.games[1].id, team: "TB", grade: "loss" });
   return { picks, standings: [
-    { member: "Ada", used, status: pending ? "pending" : last ? "winner" : "alive", eliminatedWeek: null, reason: null },
-    { member: "Ben", used: last ? [...used.slice(0, -1), "ATL"] : [...used], status: last ? "eliminated" : "alive", eliminatedWeek: last ? 18 : null, reason: last ? "loss" : null },
+    { member: "Ada", used, status: pending ? "pending" : last ? "winner" : "alive", eliminatedWeek: wipeout ? 18 : null, reason: wipeout ? "loss" : null },
+    { member: "Ben", used: last ? [...used.slice(0, -1), "ATL"] : [...used], status: wipeout ? "winner" : last ? "eliminated" : "alive", eliminatedWeek: last ? 18 : null, reason: last ? "loss" : null },
     { member: "Cam", used: [], status: "eliminated", eliminatedWeek: 1, reason: "miss" },
     { member: "Dee", used: ["TB"], status: "eliminated", eliminatedWeek: 1, reason: "loss" },
   ] };
 }
 
-export const survivorBeforeLastFinal = survivorAnswers(weeks[17], true);
+export const survivorBeforeLastFinal = survivorAnswers(weeks[17], "beforeLastFinal");
 type Survivor = ReturnType<typeof survivorAnswers>;
 type Ats = ReturnType<typeof atsAnswers>;
 export function expectedWeek(format: "survivor", number: number): Survivor;
@@ -57,22 +61,26 @@ export function expectedWeek(format: Format, number: number) {
 // The driver projects actual application reads into these rows. Never collapse
 // duplicates into a map before comparing: two picks for one game must fail.
 type Row = { member: string; gameId?: string };
-export function checkWeek(format: Format, number: number, actual: { picks: Row[]; standings: Row[] }, checkpoint: "final" | "beforeLastFinal" = "final") {
-  if (checkpoint === "beforeLastFinal" && (format !== "survivor" || number !== 18)) throw new Error("Invalid checkpoint");
-  const expected = checkpoint === "beforeLastFinal" ? survivorBeforeLastFinal : expectedWeek(format, number);
+export function checkWeek(format: Format, number: number, actual: { picks: Row[]; standings: Row[] }, checkpoint: Checkpoint = "final") {
+  if (checkpoint !== "final" && (format !== "survivor" || number !== 18)) throw new Error("Invalid checkpoint");
+  const expected = checkpoint === "final" ? expectedWeek(format, number) : survivorAnswers(weeks[17], checkpoint);
   for (const section of ["picks", "standings"] as const) {
     const label = `${format} week ${number} ${checkpoint} ${section}`;
-    const key = (row: Row) => `${row.member} ${row.gameId ?? ""}`;
-    const remaining = new Map<string, Row>();
+    const key = (row: Row) => row.gameId ? `${row.member} ${row.gameId}` : row.member;
+    const remaining = new Map<string, Row[]>();
     for (const row of actual[section]) {
-      if (remaining.has(key(row))) throw new Error(`${label}: duplicate ${key(row)}`);
-      remaining.set(key(row), row);
+      const rows = remaining.get(key(row));
+      if (rows) rows.push(row);
+      else remaining.set(key(row), [row]);
     }
     for (const row of expected[section]) {
-      const observed = remaining.get(key(row));
-      deepStrictEqual(observed, row, `${label}: ${key(row)} expected ${JSON.stringify(row)}, actual ${JSON.stringify(observed)}`);
+      const observed = remaining.get(key(row)) ?? [];
+      const kind = observed.length > 1 ? "duplicate " : "";
+      deepStrictEqual(observed, [row], `${label}: ${kind}${key(row)} expected ${JSON.stringify([row])}, actual ${JSON.stringify(observed)}`);
       remaining.delete(key(row));
     }
-    if (remaining.size) throw new Error(`${label}: unexpected ${[...remaining.keys()].join(", ")}`);
+    for (const [unexpected, observed] of remaining) {
+      throw new Error(`${label}: unexpected ${unexpected} expected [], actual ${JSON.stringify(observed)}`);
+    }
   }
 }
