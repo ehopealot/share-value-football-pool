@@ -465,7 +465,7 @@ test("Survivor replay: a corrected result after a downstream lock requires audit
       const panel = page.getByRole("region", { name: "Week 1: Result correction review" });
       await expect(panel.getByText(/Current evidence:/)).toBeVisible();
       await expect(panel.getByText(/Proposed evidence:/)).toBeVisible();
-      await panel.getByLabel("Resolution", { exact: true }).selectOption("apply_correction");
+      await panel.getByRole("combobox", { name: "Resolution", exact: true }).selectOption("apply_correction");
       await panel.getByLabel("Resolution reason").fill(reason);
       await panel.getByRole("button", { name: "Resolve hold" }).click();
       await expect(page.getByText("Resolution recorded in the audit history.")).toBeVisible();
