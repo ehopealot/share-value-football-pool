@@ -1,5 +1,6 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import type { APIResponse, Page } from "@playwright/test";
 import { expect, nflSeasonTest as test } from "./fixtures/local-worker";
 import { NflSeasonReplay } from "./fixtures/nfl-season/replay";
@@ -14,6 +15,7 @@ const shift = (at: string, ms: number) => new Date(Date.parse(at) + ms).toISOStr
 
 type WeekReport = {
   week: number;
+  comparison: "incomplete" | "passed";
   steps: Array<{ at: string; visibleGames: number; finals: number; weekFinals: number; canonicalDigest: string }>;
   finalEvidence?: { events: ReplayEvidence["events"]; offers: ReplayEvidence["offers"] };
 };
@@ -90,7 +92,7 @@ test("NFL season replay harness smoke: 18 weeks of canonical inputs and controll
           expect((await replay.drain()).ran).toEqual([]);
 
           for (const week of weeks) await test.step(`Fresh run ${run}, NFL week ${week.number}`, async () => {
-            const weekReport: WeekReport = { week: week.number, steps: [] };
+            const weekReport: WeekReport = { week: week.number, comparison: "incomplete", steps: [] };
             report.weeks.push(weekReport);
             const opener = week.games[1];
             const weekIds = new Set(gameIds(week.games));
@@ -142,13 +144,14 @@ test("NFL season replay harness smoke: 18 weeks of canonical inputs and controll
             expect(scores.filter(score => weekIds.has(score.eventId)).sort((a, b) => a.eventId.localeCompare(b.eventId)), `NFL week ${week.number} app scores`).toEqual(
               finals.map(result => ({ eventId: result.gameId, home: String(result.homeScore), away: String(result.awayScore) })).sort((a, b) => a.eventId.localeCompare(b.eventId))
             );
+            weekReport.comparison = "passed";
           });
           expect(report.weeks).toHaveLength(18);
           expect(report.weeks.at(-1)?.steps.at(-1)).toMatchObject({ visibleGames: 272, finals: 272 });
         } finally { await context.close(); }
       });
     } finally {
-      await testInfo.attach(`nfl-replay-run-${run}-weeks.json`, { body: JSON.stringify(report, null, 2), contentType: "application/json" });
+      await writeFile(testInfo.outputPath(`nfl-replay-run-${run}-weeks.json`), JSON.stringify(report, null, 2));
     }
   }
   expect(reports[1], "canonical and deadline evidence must reproduce on fresh storage").toEqual(reports[0]);
