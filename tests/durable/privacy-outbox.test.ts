@@ -1,4 +1,5 @@
 import { survivorFixture, shift } from "../fixtures/survivor-pool";
+import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
 import { ReadSurvivorWeek, SurvivorAuditExport } from "../../src/contracts/survivor";
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
@@ -176,6 +177,44 @@ it("keeps Survivor picks off commissioner, archive, export, queue, and projectio
     result: { status: "no_contest", homeScore: null, awayScore: null }, reason: "Official no-contest evidence" } })).toMatchObject({ status: 200 });
   const publicAudit = SurvivorAuditExport.parse((await f.call("ben", "/survivor/seasons/season/export")).body);
   expect(publicAudit.holds[0]).toMatchObject({ actorId: f.ada, reason: "Official no-contest evidence", proposedResult: { source: "commissioner" } });
+  expect(publicAudit.slates[0].picks).toEqual([{ ...expected[0], grade: "void" }]);
   expect(JSON.stringify(publicAudit)).not.toContain("resolution-private-key");
   expect(JSON.stringify((await f.read("ben", 1)).body)).not.toContain("resolution-private-key");
+});
+
+it.each(["schedule", "provider"])("never reveals a pick or freezes the roster from a %s cancellation after a retained lock", async source => {
+  const f = await survivorFixture();
+  const [next, first] = f.week(1).games;
+  await f.publish(f.week(1).publishAt);
+  await f.schedule(1);
+  expect(await f.open()).toMatchObject({ status: 200 });
+  expect(await f.pick("ben", first, 0, "postponed-private")).toMatchObject({ status: 200 });
+  const postponedAt = shift(first.kickoff, -45 * 60_000);
+  const cancelledAt = shift(first.kickoff, 45 * 60_000);
+  const postponed = { id: first.id, at: postponedAt, status: "postponed" as const };
+  await f.publish(postponedAt, [postponed]);
+  await f.drain();
+  await f.publish(cancelledAt, source === "provider" ? [postponed, { id: first.id, at: cancelledAt, status: "cancelled" }] : [postponed]);
+  if (source === "schedule") expect(await f.revise({ seasonYear: 2026, phase: "regular", revision: 3,
+    review: { reference: "Official bulletin", reviewer: "Fixture", reason: "Postponed game canceled" },
+    weeks: weeks.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id) })),
+    games: weeks.flatMap(week => week.games.map(game => ({ id: game.id, week: week.number, home: game.home, away: game.away,
+      kickoff: game.kickoff, status: game.id === first.id ? "cancelled" : "scheduled", providerEventId: week.number === 1 ? game.id : null }))) })).toEqual({ published: true });
+  await f.drain();
+  const cam = await f.join("cam");
+  for (const who of ["ada", "ben", "cam"]) {
+    const view = ReadSurvivorWeek.parse((await f.read(who, 1)).body);
+    expect(view.rosterFrozenAt).toBeNull();
+    expect(view.slate.picks).toEqual([]);
+    expect(SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body).slates[0].picks).toEqual([]);
+  }
+  const nextKickoff = f.week(1).games.map(game => game.kickoff).filter(kickoff => kickoff > first.kickoff).sort()[0];
+  expect(await f.pick("cam", next, 0, "valid-entry-after-cancel")).toMatchObject({ status: 200 });
+  await f.advance(nextKickoff);
+  await f.drain();
+  const after = ReadSurvivorWeek.parse((await f.read("ben", 1)).body);
+  expect(after.rosterFrozenAt).toBe(nextKickoff);
+  expect(after.standings.map(entry => entry.memberId)).toContain(cam);
+  expect(after.viewer.pick).toMatchObject({ grade: "void" });
+  expect(after.slate.picks.map(pick => pick.memberId)).not.toContain(f.ben);
 });

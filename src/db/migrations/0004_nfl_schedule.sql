@@ -33,7 +33,8 @@ CREATE INDEX nfl_schedule_week ON nfl_schedule_game_revision (source, season_yea
 
 CREATE INDEX nfl_schedule_provider_history ON nfl_schedule_game_revision (source, provider_event_id) WHERE provider_event_id IS NOT NULL;
 
-CREATE INDEX nfl_schedule_provider_kickoff ON sports_event (starts_at) WHERE league = 'nfl' AND postseason = 0 AND omitted_at IS NULL;
+-- Provider timestamps may omit milliseconds; compare in the calendar's canonical UTC form.
+CREATE INDEX nfl_schedule_provider_kickoff ON sports_event (strftime('%Y-%m-%dT%H:%M:%fZ', starts_at)) WHERE league = 'nfl' AND postseason = 0 AND omitted_at IS NULL;
 
 -- D1 serializes the checks and the whole calendar publication in one INSERT.
 CREATE TRIGGER nfl_schedule_validate_revision BEFORE INSERT ON nfl_schedule_revision BEGIN
@@ -74,7 +75,7 @@ CREATE TRIGGER nfl_schedule_validate_revision BEFORE INSERT ON nfl_schedule_revi
     LEFT JOIN nfl_schedule_game_revision g ON g.source = NEW.source AND g.season_year = NEW.season_year AND g.revision = NEW.revision - 1 AND g.game_id = j.value ->> '$.id'
     LEFT JOIN sports_event e ON e.provider_event_id = j.value ->> '$.providerEventId'
       AND e.league = 'nfl' AND e.postseason = 0 AND e.omitted_at IS NULL AND e.last_polled_at <= NEW.published_at
-      AND e.starts_at = j.value ->> '$.kickoff' AND e.home_team = j.value ->> '$.providerHome' AND e.away_team = j.value ->> '$.providerAway'
+      AND strftime('%Y-%m-%dT%H:%M:%fZ', e.starts_at) = j.value ->> '$.kickoff' AND e.home_team = j.value ->> '$.providerHome' AND e.away_team = j.value ->> '$.providerAway'
     WHERE j.value ->> '$.providerEventId' IS NOT NULL AND g.provider_event_id IS NOT (j.value ->> '$.providerEventId') AND e.id IS NULL
   );
   SELECT RAISE(ABORT, 'Ambiguous NFL provider mapping: more than one active ID matches the game') WHERE EXISTS (
@@ -82,7 +83,7 @@ CREATE TRIGGER nfl_schedule_validate_revision BEFORE INSERT ON nfl_schedule_revi
     LEFT JOIN nfl_schedule_game_revision g ON g.source = NEW.source AND g.season_year = NEW.season_year AND g.revision = NEW.revision - 1 AND g.game_id = j.value ->> '$.id'
     JOIN sports_event e ON e.provider_event_id <> j.value ->> '$.providerEventId'
       AND e.league = 'nfl' AND e.postseason = 0 AND e.omitted_at IS NULL AND e.last_polled_at <= NEW.published_at
-      AND e.starts_at = j.value ->> '$.kickoff'
+      AND strftime('%Y-%m-%dT%H:%M:%fZ', e.starts_at) = j.value ->> '$.kickoff'
       AND ((e.home_team = j.value ->> '$.providerHome' AND e.away_team = j.value ->> '$.providerAway')
         OR (e.home_team = j.value ->> '$.providerAway' AND e.away_team = j.value ->> '$.providerHome'))
     WHERE j.value ->> '$.providerEventId' IS NOT NULL AND g.provider_event_id IS NOT (j.value ->> '$.providerEventId')

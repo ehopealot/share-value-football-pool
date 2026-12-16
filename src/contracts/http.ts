@@ -29,6 +29,7 @@ export const createSeasonRequest = z.object({ seasonId: z.string().min(1).max(12
 /** `reason` is a deprecated no-op retained for parse compatibility; active OpenSeason and ConfirmSuperBowl routes ignore it. */
 export const seasonCommandRequest = z.object({ idempotencyKey, reason: z.string().trim().min(1).max(500).optional() });
 const auditReason = z.string().trim().min(1).max(500);
+export const abandonSurvivorDraftRequest = z.object({ idempotencyKey, reason: auditReason }).strict();
 export const reverseShareOrderRequest = z.object({ idempotencyKey, reason: auditReason });
 export const transferCommissionerRequest = z.object({ memberId: z.string().min(1).max(128), idempotencyKey, reason: auditReason });
 export const memberStatusRequest = z.object({ idempotencyKey });

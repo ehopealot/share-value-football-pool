@@ -104,3 +104,37 @@ describe("real D1-to-PoolDO creation saga", () => {
     expect((await appFor("outsider").fetch(read(survivor.slug, "survivor/view"))).status).toBe(403);
   }, 30_000);
 });
+
+it.each(["share", "survivor"] as const)("returns a retryable HTTP response after lost %s initialization, then recovers the same pool", async poolType => {
+  const real = bindings.REPLAY_POOL_DO;
+  let dropped = false;
+  const pools = {
+    idFromName: (id: string) => real.idFromName(id),
+    get: (id: DurableObjectId) => ({ fetch: async (...args: Parameters<DurableObjectStub["fetch"]>) => {
+      const response = await real.get(id).fetch(...args);
+      if (!dropped) {
+        expect(response.status).toBe(200);
+        dropped = true;
+        await response.text();
+        throw new Error("Lost committed initialization response");
+      }
+      return response;
+    } })
+  } as DurableObjectNamespace;
+  const app = createWorkerApp({ db: bindings.DB, pools, currentUser: async () => ({ id: "owner", name: "owner" }),
+    commandAuthenticatorKey: bindings.POOL_COMMAND_AUTHENTICATOR_KEY, allowInsecureLocalAuth: true, survivorCreationEnabled: poolType === "survivor" });
+  const body = { slug: `retry-${poolType}`, poolName: "Retry pool", password: "correct-password", idempotencyKey: "retry-http", ...(poolType === "survivor" ? { poolType } : {}) };
+  const create = () => app.fetch(request("/api/pools", body));
+  expect((await create()).status).toBe(503);
+  expect(dropped).toBe(true);
+  const reservation = await bindings.DB.prepare("SELECT pool_id, status FROM pool_registry WHERE command_id=?").bind(body.idempotencyKey).first<{ pool_id: string; status: string }>();
+  expect(reservation?.status).toBe("initializing");
+  const retry = await create();
+  expect(retry.status).toBe(503);
+  expect(await retry.json()).toEqual({ code: "POOL_INITIALIZING" });
+  await bindings.DB.prepare("UPDATE pool_registry_command_response SET created_at=? WHERE command_id=?").bind(new Date(Date.now() - 61_000).toISOString(), body.idempotencyKey).run();
+  const ready = await create();
+  expect(ready.status).toBe(201);
+  expect(await ready.json()).toMatchObject({ poolId: reservation?.pool_id, status: "ready", poolType });
+  expect(await (await app.fetch(request(`/api/p/${body.slug}/gate`))).json()).toMatchObject({ membership: "member", poolType });
+});

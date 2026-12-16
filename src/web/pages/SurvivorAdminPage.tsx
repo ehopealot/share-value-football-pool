@@ -11,11 +11,13 @@ export function SurvivorAdminSeasonPage(props: SurvivorPoolProps) {
   const { slug, view, refreshPool } = props;
   const [label, setLabel] = useState("");
   const [year, setYear] = useState("");
+  const [abandonment, setAbandonment] = useState({ draftId: "", reason: "" });
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const command = useFrozenAdminCommand<Record<string, unknown>>();
-  if (view.currentMember.role !== "commissioner") return <><h1>Season administration</h1><ErrorSummary message="Only the commissioner can create or open a season."/></>;
+  if (view.currentMember.role !== "commissioner") return <><h1>Season administration</h1><ErrorSummary message="Only the commissioner can manage Survivor seasons."/></>;
   const draft = view.nextDraftSeason;
+  const abandonReason = draft?.id === abandonment.draftId ? abandonment.reason : "";
   const latest = view.closedSeasons[0];
   const open = view.activeSeason;
   const run = async (identity: string, path: string, body: () => Record<string, unknown>, success: string) => {
@@ -36,10 +38,22 @@ export function SurvivorAdminSeasonPage(props: SurvivorPoolProps) {
     {notice && <p role="status">{notice}</p>}<ErrorSummary message={error}/>
     {open && <p>Active season: <strong>{open.label}</strong> ({open.nflSeasonYear}). Survivor seasons close automatically after the deciding week resolves.</p>}
     {latest && <p>Latest closed season: <Link to={`/p/${slug}/history/${encodeURIComponent(latest.id)}`}>{latest.label}</Link>.</p>}
-    {draft && <section className="table-ribbon-section"><h2 className="table-ribbon">Open draft season</h2>
+    {draft && <section className="table-ribbon-section"><h2 className="table-ribbon">Draft season</h2>
       <p>{draft.label} · {draft.nflSeasonYear} NFL regular season · {draft.rulesetVersion}.</p>
-      <p>Open before the first Week 1 kickoff. The reviewed Week 1 slate must be available. Opening the next season freezes the previous archive.</p>
-      <button type="button" className="primary-action" disabled={command.pending} onClick={() => void run(`open:${draft.id}`, `/admin/seasons/${encodeURIComponent(draft.id)}/open`, () => ({}), "Season opened. Week 1 picks are available.")}>{command.pending ? "Opening…" : "Open season"}</button>
+      {open ? <p>This draft cannot open while another season is active.</p> : <>
+        <p>Open before the first Week 1 kickoff. The reviewed Week 1 slate must be available. Opening the next season freezes the previous archive.</p>
+        <button type="button" className="primary-action" disabled={command.pending} onClick={() => void run(`open:${draft.id}`, `/admin/seasons/${encodeURIComponent(draft.id)}/open`, () => ({}), "Season opened. Week 1 picks are available.")}>Open season</button>
+      </>}
+      <h3>Abandon this draft</h3>
+      <p>Remove this unopened draft if the year is wrong or Week 1 has already started. Active and archived seasons won’t change.</p>
+      <form aria-busy={command.pending} onSubmit={event => {
+        event.preventDefault();
+        if (!abandonReason.trim()) return;
+        void run(`abandon:${draft.id}`, `/admin/seasons/${encodeURIComponent(draft.id)}/abandon`, () => ({ reason: abandonReason.trim() }), "Draft abandoned. The decision was recorded in the pool audit.");
+      }}>
+        <p><label>Reason for abandoning<textarea required maxLength={500} value={abandonReason} disabled={command.pending} onChange={event => { edit(); setAbandonment({ draftId: draft.id, reason: event.target.value }); }}/></label></p>
+        <button disabled={command.pending || !abandonReason.trim()}>Abandon draft</button>
+      </form>
     </section>}
     {!open && !draft && <section className="table-ribbon-section"><h2 className="table-ribbon">Create draft season</h2><form onSubmit={event => {
       event.preventDefault();

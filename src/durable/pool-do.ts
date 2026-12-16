@@ -10,7 +10,7 @@ import type { TeaserLeg } from "../domain/types";
 import { calculateSharePriceMicros, OrderQuoteStaleError } from "./accounting-repository";
 import { isShareOnlyCommand, poolCommandSchema, type PoolCommand, type PoolCommandResult } from "./pool-commands";
 import { poolType as poolTypeSchema } from "../contracts/commands";
-import { SURVIVOR_RULESET_ID } from "../domain/survivor";
+import { SURVIVOR_LAST_WEEK, SURVIVOR_RULESET_ID } from "../domain/survivor";
 import { assertBettingOpen, nextWeekStart, weekStartOf } from "../domain/betting-week";
 import { placeWager, SideBetLimitError } from "./wager-commands";
 import { runSettlementAlarm, runSurvivorAlarm } from "./alarm";
@@ -37,7 +37,7 @@ type Row = Record<string, SqlStorageValue>;
 const first = (sql: SqlStorage, query: string, ...params: SqlStorageValue[]): Row | undefined => [...sql.exec<Row>(query, ...params)][0];
 const actorId = (command: PoolCommand) => command.type === "InitializePool" ? command.creatorId : command.actorId;
 const isSurvivorRead = (command: PoolCommand) => command.type === "ReadSurvivorPoolView" || command.type === "ReadSurvivorSeason" || command.type === "ReadSurvivorWeek" || command.type === "ReadSurvivorExport";
-const isSurvivorOnly = (command: PoolCommand) => isSurvivorRead(command) || command.type === "SaveSurvivorPick" || command.type === "ResolveSurvivorHold";
+const isSurvivorOnly = (command: PoolCommand) => isSurvivorRead(command) || command.type === "SaveSurvivorPick" || command.type === "ResolveSurvivorHold" || command.type === "AbandonSurvivorDraft";
 const isReadCommand = (command: PoolCommand) => isSurvivorRead(command) || command.type === "ReadPoolGate" || command.type === "ReadPoolView" || command.type === "ReadMessageBoard" || command.type === "ReadStandings" || command.type === "ReadActivity" || command.type === "ReadSeasonHistory" || command.type === "ReadWagers" || command.type === "ReadMyWagers" || command.type === "ReadAuditExport" || command.type === "ProbePlacementReplay" || command.type === "ReplayWagerQuote";
 const isQuoteCommand = (command: PoolCommand) => command.type === "QuoteShareOrder" || command.type === "QuoteStraightWager" || command.type === "QuoteTeaserWager" || command.type === "QuoteParlayWager";
 /** Standalone commissioner notices and rules are informational and must not affect wagering or projections. */
@@ -193,7 +193,7 @@ export class PoolDO {
   }
 
   private async prepareSurvivorCommand(sql: SqlStorage, command: PoolCommand): Promise<PublishedNflWeek[]> {
-    if (command.type !== "OpenSeason" && command.type !== "SaveSurvivorPick" && command.type !== "JoinPool" && command.type !== "SuspendMember" && command.type !== "RestoreMember") return [];
+    if (command.type !== "OpenSeason" && command.type !== "SaveSurvivorPick" && command.type !== "ResolveSurvivorHold" && command.type !== "JoinPool" && command.type !== "SuspendMember" && command.type !== "RestoreMember") return [];
     if (first(sql, "SELECT 1 FROM processed_command WHERE id=?", command.commandId)) return [];
     const member = first(sql, "SELECT role, status FROM member WHERE user_id=?", command.actorId);
     if (member?.status === "suspended") return [];
@@ -210,6 +210,11 @@ export class PoolDO {
       if (lifecycle?.season_id !== command.seasonId || lifecycle.state !== "active" || lifecycle.current_week !== command.week) return [];
       year = lifecycle.nfl_season_year;
       firstWeek = lastWeek = lifecycle.current_week;
+    } else if (command.type === "ResolveSurvivorHold") {
+      if (lifecycle?.season_id !== command.seasonId) return [];
+      year = lifecycle.nfl_season_year;
+      firstWeek = 1;
+      lastWeek = Math.min(SURVIVOR_LAST_WEEK, lifecycle.current_week + 1);
     } else {
       if (!lifecycle || lifecycle.state !== "active" || lifecycle.frozen_at !== null) return [];
       year = lifecycle.nfl_season_year;
@@ -217,7 +222,7 @@ export class PoolDO {
     }
     if (!this.env.DB || typeof year !== "number") return [];
     try { return await readPublishedNflWeeks(this.env.DB, { seasonYear: year, firstWeek, lastWeek, now: this.contestTime(), source: this.survivorScheduleSource() }); }
-    catch { return []; } // Missing migration/evidence never opens a season or accepts a potentially late save.
+    catch { return []; } // Clock-sensitive commands fail closed without reviewed evidence.
   }
 
   protected execute(command: PoolCommand, slates: PublishedNflWeek[] = []): PoolCommandResult {
@@ -230,9 +235,9 @@ export class PoolDO {
     if (previous && !isRead) {
       const legacyPostReplay = command.type === "CreateMessageBoardPost" && !command.announcement && previous.request_json === legacyPostRequestFingerprint(command);
       if (previous.type !== command.type || previous.actor_id !== actorId(command) || (previous.request_json !== requestFingerprint(command, commandAuthenticatorKey) && !legacyPostReplay)) throw new Error("IDEMPOTENCY_CONFLICT");
-      if (command.type === "SaveSurvivorPick" || command.type === "ResolveSurvivorHold") {
+      if (command.type === "SaveSurvivorPick" || command.type === "ResolveSurvivorHold" || command.type === "AbandonSurvivorDraft") {
         this.requireActiveMember(sql, command.actorId);
-        if (command.type === "ResolveSurvivorHold" && first(sql, "SELECT commissioner_id FROM pool")?.commissioner_id !== command.actorId) throw new Error("FORBIDDEN");
+        if (command.type !== "SaveSurvivorPick" && first(sql, "SELECT commissioner_id FROM pool")?.commissioner_id !== command.actorId) throw new Error("FORBIDDEN");
       }
       const response = JSON.parse(String(previous.response_json)) as Record<string, unknown>;
       // External notifications need to distinguish newly committed actions from idempotent replays.
@@ -269,6 +274,7 @@ export class PoolDO {
       case "UpdateMemberNickname": payload = { ...base, commandType: command.type, memberId: command.actorId }; break;
       case "UpdatePoolSettings": payload = { ...base, commandType: command.type }; break;
       case "CreateSeason":
+      case "AbandonSurvivorDraft":
       case "OpenSeason":
       case "CloseSeason":
       case "ConfirmSuperBowl": payload = { ...base, commandType: command.type, seasonId: command.seasonId }; break;
@@ -433,7 +439,7 @@ export class PoolDO {
 
     if (command.type === "ResolveSurvivorHold") {
       const now = this.contestTime();
-      const changed = resolveSurvivorHold(sql, command, now.toISOString());
+      const changed = resolveSurvivorHold(sql, command, slates, now.toISOString());
       const commandVersion = this.bumpVersion(sql);
       sql.exec("UPDATE survivor_season SET next_check_at=? WHERE season_id=?", now.toISOString(), command.seasonId);
       if (changed) this.enqueueSurvivorLifecycle(sql, command.seasonId, commandVersion, now);
@@ -497,7 +503,11 @@ export class PoolDO {
       if (poolType === "share" && command.nflSeasonYear !== undefined) throw new Error("WRONG_POOL_FORMAT");
       if (poolType === "survivor" && command.nflSeasonYear === undefined) throw new Error("NFL_SEASON_YEAR_REQUIRED");
       if (first(sql, "SELECT id FROM season WHERE state IN ('draft', 'active')")) throw new Error("OVERLAPPING_SEASON");
-      if (command.nflSeasonYear !== undefined && first(sql, "SELECT 1 FROM season WHERE nfl_season_year = ?", command.nflSeasonYear)) throw new Error("NFL_SEASON_ALREADY_EXISTS");
+      if (command.nflSeasonYear !== undefined) {
+        if (first(sql, "SELECT 1 FROM season WHERE nfl_season_year=?", command.nflSeasonYear)) throw new Error("NFL_SEASON_ALREADY_EXISTS");
+        if (first(sql, "SELECT 1 FROM season WHERE state='closed' AND nfl_season_year>?", command.nflSeasonYear)) throw new Error("SURVIVOR_SEASON_YEAR_OUT_OF_ORDER");
+        if (first(sql, "SELECT 1 FROM administration_audit WHERE action='abandon_survivor_draft' AND subject_id=?", command.seasonId)) throw new Error("SURVIVOR_DRAFT_ID_RETIRED");
+      }
       if (command.defaultOrder) {
         if (parseIntegerText(command.defaultOrder.amountMicros) <= 0n) throw new Error("INVALID_DEFAULT_ORDER");
       }
@@ -509,11 +519,22 @@ export class PoolDO {
       sql.exec("UPDATE season SET command_version = ? WHERE id = ?", commandVersion, command.seasonId);
       return { commandVersion };
     }
+    if (command.type === "AbandonSurvivorDraft") {
+      const season = first(sql, "SELECT state, opened_at FROM season WHERE id=?", command.seasonId);
+      if (season?.state !== "draft" || season.opened_at !== null) throw new Error("SEASON_NOT_DRAFT");
+      sql.exec("DELETE FROM season WHERE id=?", command.seasonId);
+      sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, 'abandon_survivor_draft', ?, ?, ?, ?)",
+        crypto.randomUUID(), command.actorId, command.seasonId, command.reason, command.commandId, this.contestTime().toISOString());
+      return { commandVersion: this.bumpVersion(sql) };
+    }
     if (command.type === "OpenSeason") {
       const season = first(sql, "SELECT state FROM season WHERE id = ?", command.seasonId);
       if (!season || season.state !== "draft") throw new Error("SEASON_NOT_DRAFT");
       const openedAt = this.contestTime().toISOString();
-      if (poolType === "survivor") openSurvivorSeason(sql, command.seasonId, slates, openedAt);
+      if (poolType === "survivor") {
+        if (first(sql, "SELECT 1 FROM season WHERE state='active'")) throw new Error("OVERLAPPING_SEASON");
+        openSurvivorSeason(sql, command.seasonId, slates, openedAt);
+      }
       sql.exec("UPDATE season SET state = 'active', opened_at = ? WHERE id = ?", openedAt, command.seasonId);
       sql.exec("UPDATE pool SET active_season_id = ?", command.seasonId);
       if (poolType === "share") sql.exec("INSERT OR IGNORE INTO season_super_bowl_reconciliation (season_id, attempts, error_attempts, next_attempt_at) VALUES (?, 0, 0, ?)", command.seasonId, openedAt);

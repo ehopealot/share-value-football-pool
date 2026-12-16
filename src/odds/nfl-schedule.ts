@@ -187,7 +187,7 @@ export async function readPublishedNflWeeks(db: D1Database, input: {
       ), 0)) END AS statusSince,
     g.provider_event_id AS providerEventId, e.id AS eventId, e.league, e.postseason, e.status AS providerStatus,
     g.provider_home = e.home_team AS homeMatches, g.provider_away = e.away_team AS awayMatches,
-    e.starts_at AS providerKickoff, e.correction_version AS correctionVersion, e.last_polled_at AS observedAt,
+    strftime('%Y-%m-%dT%H:%M:%fZ', e.starts_at) AS providerKickoff, e.correction_version AS correctionVersion, e.last_polled_at AS observedAt,
     e.omitted_at AS omittedAt, e.finalized_at AS finalizedAt
   FROM publication r JOIN nfl_schedule_game_revision g USING (source, season_year, revision)
   LEFT JOIN sports_event e ON e.provider_event_id = g.provider_event_id AND e.last_polled_at <= ? AND (e.finalized_at IS NULL OR e.finalized_at <= ?)

@@ -109,6 +109,7 @@ const survivorErrors: Record<string, string> = {
   NFL_SEASON_ALREADY_EXISTS: "This NFL season year is already in use.",
   OVERLAPPING_SEASON: "This pool already has an active or draft season.",
   SURVIVOR_SEASON_YEAR_OUT_OF_ORDER: "Choose an NFL year later than the last closed season.",
+  SURVIVOR_DRAFT_ID_RETIRED: "That draft was abandoned. Submit again to create a new draft.",
   SURVIVOR_WEEK_ONE_STARTED: "Week 1 has already started. This NFL season can no longer be opened.",
   SURVIVOR_WEEK_NOT_AVAILABLE: "The reviewed schedule for this week is not available yet.",
   SURVIVOR_WEEK_NOT_OPEN: "This week is no longer open for picks.",
@@ -310,7 +311,12 @@ export const api = {
   signOut: () => json("/api/auth/sign-out", { method: "POST", body: JSON.stringify({}) }),
   forgotPassword: (email: string, next: string) => json("/api/auth/request-password-reset", { method: "POST", body: JSON.stringify({ email, redirectTo: `${location.origin}/reset-password?next=${encodeURIComponent(next)}` }) }),
   resetPassword: (token: string, newPassword: string) => json("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ token, newPassword }) }),
-  createPool: (input: { poolName: string; slug: string; password: string; idempotencyKey: string; poolType?: PoolType } & Turnstile) => json<{ slug: string; poolType: PoolType }>("/api/pools", { method: "POST", body: JSON.stringify(input) }),
+  createPool: async (input: { poolName: string; slug: string; password: string; idempotencyKey: string; poolType?: PoolType } & Turnstile) => {
+    const result = await json<{ slug: string; poolType: PoolType; status: string }>("/api/pools", { method: "POST", body: JSON.stringify(input) });
+    if (result.status === "initializing") throw new ApiError("POOL_INITIALIZING", 503);
+    if (result.status !== "ready") throw new ApiError("POOL_UNAVAILABLE", 503);
+    return result;
+  },
   joinPool: (slug: string, password: string, idempotencyKey: string, security: Turnstile) => json(`/api/p/${encodeURIComponent(slug)}/join`, { method: "POST", body: JSON.stringify({ password, idempotencyKey, ...security }) }),
   updateNickname: (slug: string, displayName: string, idempotencyKey: string) => api.command(slug, "/nickname", { displayName, idempotencyKey }),
   poolView: async (slug: string): Promise<ReadPoolViewType> => ReadPoolView.parse(await json<unknown>(`/api/p/${encodeURIComponent(slug)}/view`, { method: "GET", headers: {} })),

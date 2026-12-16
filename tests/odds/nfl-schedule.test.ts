@@ -220,3 +220,21 @@ it("uses the same atomic database publication rules for generated operator SQL w
   expect(published).toMatchObject({ source: "reviewed", revision: 1, review: future.review });
   expect(published?.games.map(game => game.id).sort()).toEqual(future.weeks[0].gameIds.sort());
 });
+
+it("maps seconds-only provider timestamps as the same instant for ambiguity checks and terminal evidence", async () => {
+  await advance(before);
+  await write();
+  const mapping = revise(schedule(), 2, "Reviewed mapping of an existing provider event");
+  update(mapping, first.id, { providerEventId: "linked" });
+  await putEvent("linked", { kickoff: first.kickoff.replace(".000Z", "Z") });
+  await putEvent("duplicate");
+  await expect(write(mapping)).rejects.toThrow(/ambiguous.*mapping/i);
+  await db.exec("DELETE FROM sports_event WHERE provider_event_id = 'duplicate';");
+  await putEvent("other-spelling", { kickoff: first.kickoff.replace(".000Z", "Z") });
+  await expect(write(mapping)).rejects.toThrow(/ambiguous.*mapping/i);
+  await db.exec("DELETE FROM sports_event WHERE provider_event_id = 'other-spelling';");
+  expect(await write(mapping)).toEqual({ published: true });
+  const after = move(first.kickoff, 3 * 60 * 60_000);
+  await db.prepare("UPDATE sports_event SET status='final', home_score='17', away_score='21', finalized_at=?, last_polled_at=?, correction_version='1' WHERE provider_event_id='linked'").bind(after, after).run();
+  expect((await read(1, after))?.games.find(game => game.id === first.id)).toMatchObject({ kickoff: first.kickoff, provider: { state: "observed", status: "final", correctionVersion: "1" } });
+});

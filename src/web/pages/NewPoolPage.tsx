@@ -31,6 +31,7 @@ export function NewPoolPage() {
       resetCommand(); nav(`/p/${result.slug}`);
     } catch (error) {
       if (error instanceof ApiError && error.code === "POOL_FORMAT_DISABLED") setError("New NFL Survivor pools are not available. Reload this page to check the available formats.");
+      else if (error instanceof ApiError && error.code === "POOL_INITIALIZING") setError("Your pool isn’t ready yet. Wait a minute, then select Create pool again without changing the details.");
       else setError(error instanceof TurnstileClientError || error instanceof ApiError && error.code === "TURNSTILE_REJECTED" ? "Pool creation is unavailable until the anti-abuse check succeeds. Check your connection and try again." : "We could not create that pool. Keep the details and try again.");
     } finally { setPending(false); }
   };

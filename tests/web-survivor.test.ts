@@ -94,3 +94,29 @@ describe("Survivor browser contracts", () => {
     expect(survivorCommandRecovery({ code: "POOL_UNAVAILABLE", status: 503 })).toBe("retry");
   });
 });
+
+it("only accepts a ready creation receipt and preserves the exact creation terms on retry", async () => {
+  const base = { slug: "new-test-pool", poolType: "share" };
+  const mock = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...base, status: "initializing" }, { status: 201 }))
+    .mockResolvedValueOnce(Response.json({ code: "POOL_INITIALIZING" }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ ...base, status: "ready" }, { status: 201 }));
+  vi.stubGlobal("fetch", mock);
+  const command = { slug: base.slug, poolName: "New test pool", password: "test-password", idempotencyKey: "same-command" };
+  await expect(api.createPool(command)).rejects.toMatchObject({ code: "POOL_INITIALIZING", status: 503 });
+  await expect(api.createPool(command)).rejects.toMatchObject({ code: "POOL_INITIALIZING", status: 503 });
+  await expect(api.createPool(command)).resolves.toMatchObject({ slug: base.slug, status: "ready" });
+  expect(mock.mock.calls.map(([, options]) => JSON.parse(options.body))).toEqual([command, command, command]);
+});
+
+it("offers a reasoned draft abandonment only to the commissioner, without offering an overlapping open", () => {
+  const draft = { id: "draft", label: "Future draft", nflSeasonYear: 2027, rulesetVersion: "SURVIVOR_V1" as const, createdAt: at, state: "draft" as const, openedAt: null, closedAt: null };
+  const renderAdmin = (role: "member" | "commissioner", hasActiveSeason: boolean) => renderToStaticMarkup(createElement(MemoryRouter, {}, createElement(SurvivorAdminSeasonPage, {
+    slug: "pool", view: { ...pool, currentMember: { ...pool.currentMember, role }, nextDraftSeason: draft,
+      activeSeason: hasActiveSeason ? { ...draft, id: "season", nflSeasonYear: 2026, state: "active", openedAt: at } : null }, refreshPool: () => undefined
+  })));
+  expect(renderAdmin("commissioner", false)).toContain("Open season");
+  expect(renderAdmin("commissioner", true)).not.toContain(">Open season<");
+  expect(renderAdmin("commissioner", true)).toMatch(/Reason for abandoning.*Abandon draft/);
+  expect(renderAdmin("member", true)).not.toContain("Abandon draft");
+});

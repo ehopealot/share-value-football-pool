@@ -7,7 +7,7 @@ import { normalizeSlug, PoolRegistry } from "../services/pool-registry";
 import { DurablePoolCommandClient } from "../services/pool-command-client";
 import { freeSeasonEntitlement, type SeasonEntitlementService } from "../services/season-entitlement";
 import { PoolCommandError, PoolCommandRouter } from "./do-router";
-import { auditExportResponse, createPoolRequest, createSeasonRequest, decimalString, executeShareOrderRequest, joinPoolRequest, memberStatusRequest, messageBoardMutationRequest, messageBoardPostRequest, messageBoardReadRequest, MessageBoardMutationResponse, MessageBoardPostResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, parlayWagerPlacementRequest, parlayWagerQuoteRequest, parlayWagerQuoteSnapshot, ReadActivity, ReadMessageBoardResponse, ReadMyWagers, ReadPoolView, ReadSurvivorPoolView, ReadSeasonHistory, ReadStandings, regradeWagerRequest, reverseShareOrderRequest, seasonAnnotationRequest, seasonCommandRequest, shareOrderQuoteRequest, straightWagerPlacementRequest, straightWagerQuoteRequest, straightWagerQuoteSnapshot, teaserWagerPlacementRequest, teaserWagerQuoteRequest, teaserWagerQuoteSnapshot, transferCommissionerRequest, updateMemberNicknameRequest, updatePoolSettingsRequest, voidWagerRequest } from "../contracts/http";
+import { abandonSurvivorDraftRequest, auditExportResponse, createPoolRequest, createSeasonRequest, decimalString, executeShareOrderRequest, joinPoolRequest, memberStatusRequest, messageBoardMutationRequest, messageBoardPostRequest, messageBoardReadRequest, MessageBoardMutationResponse, MessageBoardPostResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, parlayWagerPlacementRequest, parlayWagerQuoteRequest, parlayWagerQuoteSnapshot, ReadActivity, ReadMessageBoardResponse, ReadMyWagers, ReadPoolView, ReadSurvivorPoolView, ReadSeasonHistory, ReadStandings, regradeWagerRequest, reverseShareOrderRequest, seasonAnnotationRequest, seasonCommandRequest, shareOrderQuoteRequest, straightWagerPlacementRequest, straightWagerQuoteRequest, straightWagerQuoteSnapshot, teaserWagerPlacementRequest, teaserWagerQuoteRequest, teaserWagerQuoteSnapshot, transferCommissionerRequest, updateMemberNicknameRequest, updatePoolSettingsRequest, voidWagerRequest } from "../contracts/http";
 import { LineChangedError, QuoteLineChangedError, canonicalizeWagerQuote, decodeStoredOffer, quoteRequestMatchesCanonical, revalidateLiveWagerOffers } from "./offer-quotes";
 import { RateLimiter } from "../security/rate-limit";
 import { verifyTurnstile } from "../security/turnstile";
@@ -477,7 +477,8 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     if (!limiter.allow(`create:${user.id}:${clientIp(c)}`)) return jsonError(c, "RATE_LIMITED", 429);
     if (!(await (dependencies.entitlement ?? freeSeasonEntitlement).mayCreatePool(user.id)).allowed) return jsonError(c, "POOL_CREATION_NOT_ENTITLED", 403);
     const record = await registry.create({ slug: parsed.data.slug, creatorId: user.id, creatorName: parsed.data.creatorName ?? user.name, poolName: parsed.data.poolName, password: parsed.data.password, poolType: parsed.data.poolType, idempotencyKey: parsed.data.idempotencyKey });
-    return c.json(record, record.status === "failed" ? 503 : 201);
+    if (record.status === "initializing") return jsonError(c, "POOL_INITIALIZING", 503);
+    return c.json(record, record.status === "ready" ? 201 : 503);
   }));
 
   app.post("/api/p/:slug/join", (c) => mutation(c, async (user) => {
@@ -586,6 +587,11 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     const parsed = seasonCommandRequest.safeParse(await c.req.json());
     if (!parsed.success) return jsonError(c, "INVALID_REQUEST");
     return c.json(await router.send(c.req.param("slug"), { type: "OpenSeason", commandId: parsed.data.idempotencyKey, actorId: user.id, seasonId: c.req.param("seasonId") }));
+  }));
+  app.post("/api/p/:slug/admin/seasons/:seasonId/abandon", (c) => mutation(c, async (user) => {
+    const parsed = abandonSurvivorDraftRequest.safeParse(await c.req.json());
+    if (!parsed.success) return jsonError(c, "INVALID_REQUEST");
+    return c.json(await router.send(c.req.param("slug"), { type: "AbandonSurvivorDraft", commandId: parsed.data.idempotencyKey, actorId: user.id, seasonId: c.req.param("seasonId"), reason: parsed.data.reason }));
   }));
   app.post("/api/p/:slug/admin/seasons/:seasonId/super-bowl/confirm", (c) => mutation(c, async (user) => {
     const parsed = seasonCommandRequest.extend({ eventId: z.string().min(1) }).safeParse(await c.req.json());
