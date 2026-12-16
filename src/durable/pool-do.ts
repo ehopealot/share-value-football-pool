@@ -309,7 +309,6 @@ export class PoolDO {
     const existing = first(sql, "SELECT id FROM pool LIMIT 1");
     if (existing) throw new Error("POOL_ALREADY_INITIALIZED");
     const poolType = command.poolType ?? "share";
-    if (poolType === "survivor" && !this.survivorCreationEnabled()) throw new Error("POOL_FORMAT_DISABLED");
     const version = "1";
     sql.exec(
       "INSERT INTO pool (id, slug, name, commissioner_id, password_hash, password_version, signups_open, command_version, pool_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -637,9 +636,6 @@ export class PoolDO {
   }
 
   protected survivorScheduleSource(): NflScheduleSource { return "reviewed"; }
-
-  /** Production initialization stays gated independently of the HTTP boundary. */
-  protected survivorCreationEnabled(): boolean { return false; }
 
   /** Contest operations use system time unless the isolated local DO supplies a replay clock. */
   protected contestTime(): Date { return new Date(); }

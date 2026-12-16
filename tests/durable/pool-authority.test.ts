@@ -32,10 +32,19 @@ describe("PoolDO authority", () => {
     await send(slug, { type: "ReadPoolView", commandId: "purge-expired", actorId: "owner" });
     expect(await send(slug, { ...command, poolType: "share" })).toEqual(initialized);
     expect((await send(slug, { ...command, poolType: "survivor" })).body).toEqual({ code: "IDEMPOTENCY_CONFLICT" });
-    expect((await send(`${slug}-disabled`, { ...command, poolType: "survivor" })).body).toEqual({ code: "POOL_FORMAT_DISABLED" });
     expect((await send(`${slug}-unknown`, { ...command, poolType: "picks" } as unknown as PoolCommand)).body).toEqual({ code: "INVALID_COMMAND" });
     expect(ReadPoolView.safeParse((await send(slug, { type: "ReadPoolView", commandId: "read-share", actorId: "owner" })).body).success).toBe(true);
     expect((await send(slug, { type: "CreateSeason", commandId: "wrong-season", actorId: "owner", seasonId: "s1", label: "2026", nflSeasonYear: 2026 })).body).toEqual({ code: "WRONG_POOL_FORMAT" });
+  });
+
+  it("lets members join an ordinary Survivor pool before drafting or opening a season", async () => {
+    const slug = `preseason-${crypto.randomUUID()}`;
+    const password = "correct-password";
+    const init = await send(slug, { type: "InitializePool", commandId: "init", poolId: slug, slug, poolType: "survivor", poolName: "Survivor", creatorId: "owner", creatorName: "Owner", password });
+    expect(init.body).toMatchObject({ status: "ready" });
+    await send(slug, { type: "JoinPool", commandId: "join", actorId: "member", displayName: "Member", password });
+    const view = await send(slug, { type: "ReadSurvivorPoolView", commandId: "view", actorId: "member" });
+    expect(view.body).toMatchObject({ activeSeason: null, nextDraftSeason: null, currentMember: { memberId: "member" } });
   });
 
   it("pins Survivor metadata without accepting Share commands or unverified lifecycle transitions", async () => {

@@ -35,7 +35,7 @@ Pool membership is private. A pool URL admits existing members directly and give
 ## Capabilities and Constraints
 
 - The product never takes payments, holds money, enables withdrawals, or represents virtual dollar values as redeemable funds.
-- Pools have a permanent format and at most one active season. New NFL Survivor pools are available only in the isolated local replay; production creation remains disabled. Existing authorized reads and contest processing do not depend on creation availability.
+- Pools have a permanent format and at most one active season. Signed-in users can create Share (default) or NFL Survivor pools and invite members before a season exists. Opening a Survivor season is a separate commissioner action requiring a verified Week 1 schedule before kickoff.
 - `SURVIVOR_V1`: one entry per active member as of the first Week 1 kickoff. Pick one outright winner per week without reusing a team that advanced you. Edit until the selected game locks. Other members, including the commissioner, see picks only at the selected game's recorded kickoff. A loss, tie, or missed pick eliminates; a confirmed post-lock void advances without using the team. The entire week must resolve before a winner; a wipeout or multiple Week 18 survivors share first. Delays and disputes can require an audited commissioner resolution. Members can follow weekly picks and archived standings after elimination or closure.
 
 Share pools retain these capabilities and constraints:

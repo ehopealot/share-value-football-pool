@@ -53,7 +53,7 @@ const decodeResponse = (row: ResponseRow): RegistryRecord => {
  * authorization, authoritative state, and each command's replay policy.
  */
 export class PoolRegistry {
-  constructor(private readonly db: D1Database, private readonly commands: PoolCommandClient, private readonly commandAuthenticatorKey?: string, private readonly survivorCreationEnabled = false) {}
+  constructor(private readonly db: D1Database, private readonly commands: PoolCommandClient, private readonly commandAuthenticatorKey?: string) {}
 
   async create(input: CreatePoolInput): Promise<RegistryRecord> {
     const completeInput = requireInitialization(input);
@@ -65,12 +65,11 @@ export class PoolRegistry {
       if (row.normalized_slug !== slug || row.creator_id !== completeInput.creatorId || row.initialization_fingerprint !== fingerprint || record.poolType !== completeInput.poolType) throw new Error("IDEMPOTENCY_CONFLICT");
       // Preserve the in-flight response. After an interrupted request the exact same
       // idempotent DO command can finish the reservation; no secrets are stored in D1.
-      if (record.status === "initializing" && this.canInitialize(record.poolType) && Date.now() - Date.parse(row.created_at) >= INITIALIZATION_RETRY_GRACE_MS) return this.finish(record, completeInput);
+      if (record.status === "initializing" && Date.now() - Date.parse(row.created_at) >= INITIALIZATION_RETRY_GRACE_MS) return this.finish(record, completeInput);
       return record;
     };
     const existingResponse = await this.readResponse(completeInput.idempotencyKey);
     if (existingResponse) return replay(existingResponse);
-    if (!this.canInitialize(completeInput.poolType)) throw new Error("POOL_FORMAT_DISABLED");
     const poolId = crypto.randomUUID();
     const reserved: RegistryRecord = { poolId, slug, creatorId: completeInput.creatorId, commandId: completeInput.idempotencyKey, commandVersion: "0", poolType: completeInput.poolType, status: "initializing" };
     const createdAt = new Date().toISOString();
@@ -92,8 +91,6 @@ export class PoolRegistry {
     const row = await this.db.prepare("SELECT pool_id, normalized_slug, creator_id, command_id, status, last_error, pool_type FROM pool_registry WHERE normalized_slug = ?").bind(normalizeSlug(slug)).first<RegistryRow>();
     return row ? toRecord(row) : undefined;
   }
-
-  private canInitialize(poolType: PoolType): boolean { return poolType === "share" || this.survivorCreationEnabled; }
 
   private readResponse(commandId: string) {
     return this.db.prepare("SELECT normalized_slug, creator_id, initialization_fingerprint, response_json, created_at FROM pool_registry_command_response WHERE command_id = ?").bind(commandId).first<ResponseRow>();

@@ -1,6 +1,6 @@
 # Reviewed NFL schedule publication (Phase 1B)
 
-The calendar is separate from Share's odds and betting week. No production calendar is bundled, no feed URL is assumed to supply official weeks, and no public, pool-admin, or production Worker import route exists. This is a runbook for a future authorized operator, **not** approval to write production data or enable Survivor creation. Phase 1B does not open pools or write pool snapshots.
+The calendar is separate from Share's odds and betting week. No production calendar is bundled, no feed URL is assumed to supply official weeks, and no public, pool-admin, or production Worker import route exists. This runbook is for an authorized operator. Creating a Survivor pool and inviting members do not require this import. Schedule publication does not automatically open a season.
 
 ## Fetch the week assignments
 

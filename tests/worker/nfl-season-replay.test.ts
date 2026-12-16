@@ -205,13 +205,10 @@ it("only drains actual registered alarms, refusing a missing required deadline w
   expect((await call("/api/pools", undefined, { "x-local-test-user": "injected-user" })).status).toBe(401);
 }, 30_000);
 
-it("allows Survivor creation only in loopback replay and leaves a draft on trusted contest time", async () => {
+it("requires a real session in replay and keeps Survivor season activation separate from creation", async () => {
   const email = "replay-survivor-foundation@example.test";
   const password = "test-owner-password";
   const input = { slug: "replay-survivor", poolName: "Replay Survivor", password: "test-pool-password", idempotencyKey: "create-survivor", poolType: "survivor" };
-  const ordinary = await worker.fetch!(new Request(`${base}/api/pools`, { method: "POST", headers: { origin: base, "content-type": "application/json", "x-local-test-user": "shortcut-user" }, body: JSON.stringify(input) }) as WorkerRequest, { ...localEnv, NFL_SEASON_REPLAY: undefined }, {} as ExecutionContext);
-  expect(ordinary.status).toBe(403);
-  expect(await ordinary.json()).toEqual({ code: "POOL_FORMAT_DISABLED" });
   expect((await call("/api/pools", input, { "x-local-test-user": "shortcut-user" })).status).toBe(401);
   const at = weeks[0].publishAt;
   await advance(at);

@@ -17,7 +17,7 @@ import { MICROS_PER_UNIT } from "../domain/fixed-point";
 import type { PoolJoinNotifier, PoolNotifier } from "../auth/email-sender";
 import { lookupEspnMatchup, lookupEspnBoxScore, type EspnMatchupCache } from "../services/espn-matchup";
 import { inWeek, weekStartOf } from "../domain/betting-week";
-import type { PoolType } from "../contracts/commands";
+import { poolType, type PoolType } from "../contracts/commands";
 import { scheduleOperationalAlert, type OperationalAlert, type OperationalAlerts } from "../services/operational-alerts";
 
 export type AuthenticatedUser = { id: string; name: string };
@@ -27,8 +27,6 @@ export type RouteDependencies = {
   turnstileExpectedHostname?: string;
   /** Deliberate local-development opt-in; production must never enable it, and false or omission fails closed. */
   allowInsecureLocalAuth?: boolean;
-  /** New Survivor pools are enabled only in isolated local replay. */
-  survivorCreationEnabled?: boolean;
   currentUser(request: Request): Promise<AuthenticatedUser | null>;
   recentlyAuthenticated?(request: Request, user: AuthenticatedUser): Promise<boolean>;
   entitlement?: SeasonEntitlementService; limiter?: RateLimiter; fetcher?: typeof fetch; poolNotifier?: PoolNotifier;
@@ -73,7 +71,7 @@ const legacyMessageBoardReplyReplayResponse = z.object({ commandVersion: decimal
 
 /** Installs authenticated pool reads and mutations, including wagers, exports, and message-board routes. */
 export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): void {
-  const registry = new PoolRegistry(dependencies.db, new DurablePoolCommandClient(dependencies.pools), dependencies.commandAuthenticatorKey, dependencies.survivorCreationEnabled);
+  const registry = new PoolRegistry(dependencies.db, new DurablePoolCommandClient(dependencies.pools), dependencies.commandAuthenticatorKey);
   const contestClock = dependencies.contestClock ?? systemClock;
   const router = new PoolCommandRouter(registry, dependencies.pools, dependencies.db, contestClock);
   const limiter = dependencies.limiter ?? new RateLimiter();
@@ -104,7 +102,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
       if (error instanceof QuoteLineChangedError) return c.json({ code: "LINE_CHANGED", reconfirmationRequired: true }, 400);
       if (error instanceof LineChangedError) return c.json({ code: "LINE_CHANGED", replacement: error.replacement, reconfirmationRequired: true }, 400);
       if (error instanceof PoolCommandError) return c.json({ ...error.details, code, ...(code === "ORDER_QUOTE_STALE" ? { reconfirmationRequired: true } : {}) }, unavailable ? 503 : code === "FORBIDDEN" || code === "SUSPENDED" ? 403 : 400);
-      if (code === "FORBIDDEN" || code === "SUSPENDED" || code === "POOL_FORMAT_DISABLED") return jsonError(c, code, 403);
+      if (code === "FORBIDDEN" || code === "SUSPENDED") return jsonError(c, code, 403);
       return jsonError(c, code, unavailable ? 503 : 400);
     }
   };
@@ -170,7 +168,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
   });
   app.get("/api/pools/creation-options", (c) => {
     c.header("Cache-Control", "private, no-store");
-    return memberRead(c, async () => c.json({ poolTypes: dependencies.survivorCreationEnabled === true ? ["share", "survivor"] : ["share"] }));
+    return memberRead(c, async () => c.json({ poolTypes: poolType.options }));
   });
   app.get("/api/p/:slug/gate", async (c) => {
     c.header("Cache-Control", "private, no-store");
