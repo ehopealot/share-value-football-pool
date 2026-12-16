@@ -1,4 +1,5 @@
-import { auditExportResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, ReadPoolView, ReadStandings, ReadActivity, ReadMyWagers, ReadSeasonHistory, ReadMessageBoardResponse, MessageBoardMutationResponse, MessageBoardPostResponse, shareOrderQuoteSnapshot, straightWagerQuoteSnapshot, teaserWagerQuoteSnapshot, parlayWagerQuoteSnapshot, straightWagerPlacementRequest, teaserWagerPlacementRequest, parlayWagerPlacementRequest, straightWagerQuoteRequest, teaserWagerQuoteRequest, parlayWagerQuoteRequest, shareOrderQuoteRequest, executeShareOrderRequest, type AuditExportResponse, type OddsBoardResponse as OddsBoardResponseType, type EspnMatchupResponse as EspnMatchupResponseType, type EspnBoxScoreResponse as EspnBoxScoreResponseType, type PoolExposureResponse as PoolExposureResponseType, type ReadPoolView as ReadPoolViewType, type ReadStandings as ReadStandingsType, type ReadActivity as ReadActivityType, type ReadMyWagers as ReadMyWagersType, type ReadSeasonHistory as ReadSeasonHistoryType } from "../contracts/http";
+import type { PoolType } from "../contracts/commands";
+import { auditExportResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, ReadPoolView, ReadSurvivorPoolView, ReadStandings, ReadActivity, ReadMyWagers, ReadSeasonHistory, ReadMessageBoardResponse, MessageBoardMutationResponse, MessageBoardPostResponse, shareOrderQuoteSnapshot, straightWagerQuoteSnapshot, teaserWagerQuoteSnapshot, parlayWagerQuoteSnapshot, straightWagerPlacementRequest, teaserWagerPlacementRequest, parlayWagerPlacementRequest, straightWagerQuoteRequest, teaserWagerQuoteRequest, parlayWagerQuoteRequest, shareOrderQuoteRequest, executeShareOrderRequest, type AuditExportResponse, type OddsBoardResponse as OddsBoardResponseType, type EspnMatchupResponse as EspnMatchupResponseType, type EspnBoxScoreResponse as EspnBoxScoreResponseType, type PoolExposureResponse as PoolExposureResponseType, type ReadPoolView as ReadPoolViewType, type ReadStandings as ReadStandingsType, type ReadActivity as ReadActivityType, type ReadMyWagers as ReadMyWagersType, type ReadSeasonHistory as ReadSeasonHistoryType } from "../contracts/http";
 import { z } from "zod";
 import { BETTING_CLOSED_MESSAGE } from "../domain/betting-week";
 
@@ -205,8 +206,8 @@ export type OpsSummary = {
 };
 export type PoolInspection = { initialized: boolean; status: "observed" | "unknown"; sampledAt: string; reconciliationRetryAt: string | null; discoveryRetryAt: string | null; outboxRetryAt: string | null; alarmAt: string | null; pendingReconciliationCount: number; pendingOutboxCount: number; exhaustedOutboxCount: number; exhaustedOutboxCategories: string[] };
 
-export type Membership = { poolId: string; slug: string; poolName: string; role: string; status: string; projectionVersion: string };
-export type PoolGate = { membership: "member"; offseason?: boolean } | { membership: "joinable"; poolName: string; signupsOpen: true } | { membership: "closed"; signupsOpen: false };
+export type Membership = { poolId: string; slug: string; poolName: string; poolType: PoolType; role: string; status: string; projectionVersion: string };
+export type PoolGate = { membership: "member"; poolType: PoolType; offseason?: boolean } | { membership: "joinable"; poolName: string; signupsOpen: true } | { membership: "closed"; signupsOpen: false };
 type Turnstile = { turnstileToken?: string };
 
 export type Session = { user?: { id: string; name: string; email: string } };
@@ -248,10 +249,11 @@ export const api = {
   signOut: () => json("/api/auth/sign-out", { method: "POST", body: JSON.stringify({}) }),
   forgotPassword: (email: string, next: string) => json("/api/auth/request-password-reset", { method: "POST", body: JSON.stringify({ email, redirectTo: `${location.origin}/reset-password?next=${encodeURIComponent(next)}` }) }),
   resetPassword: (token: string, newPassword: string) => json("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ token, newPassword }) }),
-  createPool: (input: { poolName: string; slug: string; password: string; idempotencyKey: string } & Turnstile) => json<{ slug: string }>("/api/pools", { method: "POST", body: JSON.stringify(input) }),
+  createPool: (input: { poolName: string; slug: string; password: string; idempotencyKey: string; poolType?: PoolType } & Turnstile) => json<{ slug: string; poolType: PoolType }>("/api/pools", { method: "POST", body: JSON.stringify(input) }),
   joinPool: (slug: string, password: string, idempotencyKey: string, security: Turnstile) => json(`/api/p/${encodeURIComponent(slug)}/join`, { method: "POST", body: JSON.stringify({ password, idempotencyKey, ...security }) }),
   updateNickname: (slug: string, displayName: string, idempotencyKey: string) => api.command(slug, "/nickname", { displayName, idempotencyKey }),
   poolView: async (slug: string): Promise<ReadPoolViewType> => ReadPoolView.parse(await json<unknown>(`/api/p/${encodeURIComponent(slug)}/view`, { method: "GET", headers: {} })),
+  survivorPoolView: async (slug: string): Promise<ReadSurvivorPoolView> => ReadSurvivorPoolView.parse(await json<unknown>(`/api/p/${encodeURIComponent(slug)}/survivor/view`, { method: "GET", headers: {} })),
   readMessageBoard: async (slug: string) => parseReadMessageBoardSuccess(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/board/read`, { method: "POST", body: JSON.stringify({}) })),
   createMessageBoardPost: async (slug: string, body: { text: string; idempotencyKey: string; announcement: boolean }) => parseMessageBoardPostSuccess(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/board/posts`, { method: "POST", body: JSON.stringify(body) })),
   replyToMessageBoardPost: async (slug: string, postId: string, body: { text: string; idempotencyKey: string }) => parseMessageBoardMutationSuccess(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/board/posts/${encodeURIComponent(postId)}/replies`, { method: "POST", body: JSON.stringify(body) })),

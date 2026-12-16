@@ -2,6 +2,7 @@ import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
 import pollGeneration from "../../src/db/migrations/0002_odds_poll_generation.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import worker from "../../src/index.local";
 import { replaySnapshot } from "../../e2e/fixtures/nfl-season/feed";
 import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
@@ -30,7 +31,7 @@ const publish = async (currentTime: string, observations?: readonly ReplayObserv
 };
 
 beforeEach(async () => {
-  await applyD1Migrations(db, [migration, pollGeneration].map((sql, index) => ({ name: `replay-${index}`, queries: sql.split(";\n").filter(Boolean) })));
+  await applyD1Migrations(db, [...[migration, pollGeneration].map((sql, index) => ({ name: `replay-${index}`, queries: sql.split(";\n").filter(Boolean) })), poolFormatMigration]);
   await db.exec("DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; DELETE FROM odds_ingestion; DELETE FROM odds_league_poll; DELETE FROM market_offer; DELETE FROM sports_event;");
 });
 
@@ -131,6 +132,35 @@ it("only drains actual registered alarms, refusing a missing required deadline w
   await advance("2099-01-01T00:00:00.000Z");
   expect(await (await call("/api/auth/get-session", undefined, { cookie })).json()).toMatchObject({ user: { email: `${slug}@example.test` } });
   expect((await call("/api/pools", undefined, { "x-local-test-user": "injected-user" })).status).toBe(401);
+}, 30_000);
+
+it("allows Survivor creation only in loopback replay and leaves a draft on trusted contest time", async () => {
+  const email = "replay-survivor-foundation@example.test";
+  const password = "test-owner-password";
+  const input = { slug: "replay-survivor", poolName: "Replay Survivor", password: "test-pool-password", idempotencyKey: "create-survivor", poolType: "survivor" };
+  const ordinary = await worker.fetch!(new Request(`${base}/api/pools`, { method: "POST", headers: { origin: base, "content-type": "application/json", "x-local-test-user": "shortcut-user" }, body: JSON.stringify(input) }) as WorkerRequest, { ...localEnv, NFL_SEASON_REPLAY: undefined }, {} as ExecutionContext);
+  expect(ordinary.status).toBe(403);
+  expect(await ordinary.json()).toEqual({ code: "POOL_FORMAT_DISABLED" });
+  expect((await call("/api/pools", input, { "x-local-test-user": "shortcut-user" })).status).toBe(401);
+  const at = weeks[0].publishAt;
+  await advance(at);
+  expect((await call("/api/auth/sign-up/email", { name: "Survivor Owner", email, password })).ok).toBe(true);
+  const login = await call("/api/auth/sign-in/email", { email, password });
+  expect(login.ok).toBe(true);
+  const headers = { cookie: login.headers.get("set-cookie")!.split(";")[0] };
+  const created = await call("/api/pools", input, headers);
+  expect(created.status, await created.clone().text()).toBe(201);
+  expect(await created.json()).toMatchObject({ poolType: "survivor", status: "ready" });
+  const poolPath = `/api/p/${input.slug}`;
+  const draftPath = `${poolPath}/admin/seasons`;
+  expect((await call(draftPath, { seasonId: "s2026", nflSeasonYear: 2026, label: "2026", idempotencyKey: "draft" }, headers)).status).toBe(200);
+  expect(await (await call(`${poolPath}/survivor/view`, undefined, headers)).json()).toMatchObject({ activeSeason: null, nextDraftSeason: { id: "s2026", nflSeasonYear: 2026, rulesetVersion: "SURVIVOR_V1", createdAt: at } });
+  expect(await (await call(`${draftPath}/s2026/open`, { idempotencyKey: "open" }, headers)).json()).toEqual({ code: "NFL_SCHEDULE_UNVERIFIED" });
+  const deadline = new Date(Date.parse(at) + 3_600_000).toISOString();
+  const required = { poolSlug: input.slug, deadline };
+  await advance(deadline);
+  expect(await (await replay("alarms", { required })).json()).toMatchObject({ ran: [required], pending: [] });
+  expect(await (await call("/api/pools", undefined, headers)).json()).toEqual({ memberships: [expect.objectContaining({ slug: input.slug, poolType: "survivor" })] });
 }, 30_000);
 
 it("refuses to start on ordinary seeded storage rather than flooring provider observations to wall time", async () => {

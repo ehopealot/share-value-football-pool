@@ -13,6 +13,9 @@ export const positiveCanonicalIntegerText = canonicalIntegerText.superRefine((va
 });
 export const americanOdds = z.number().int().refine(Number.isSafeInteger, "American odds must be a safe integer.").refine((value) => value !== 0, "American odds cannot be zero.");
 export const timestamp = z.string().datetime();
+export const poolType = z.enum(["share", "survivor"]);
+export type PoolType = z.infer<typeof poolType>;
+export const nflSeasonYear = z.number().int().min(1920).max(9999);
 export const quoteKey = z.string().min(1).max(128);
 export const wagerId = z.string().min(1).max(128);
 export const orderMode = z.enum(["shares", "value"]);

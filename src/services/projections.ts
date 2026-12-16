@@ -1,9 +1,10 @@
-import { poolOutboxMessage, type PoolOutboxMessage } from "../contracts/commands";
+import { poolOutboxMessage, poolType, type PoolOutboxMessage, type PoolType } from "../contracts/commands";
 
 export type ProjectionSnapshot = {
   poolId: string;
   commandVersion: string;
   poolName: string;
+  poolType?: PoolType;
   members: Array<{ userId: string; displayName: string; role: string; status: string }>;
   seasons: Array<{ seasonId: string; label: string; state: string; openedAt: string | null; closedAt: string | null }>;
 };
@@ -53,7 +54,8 @@ export class ProjectionConsumer {
       this.db.prepare("DELETE FROM membership_projection WHERE pool_id = ? AND (SELECT projection_version FROM projection_state WHERE scope = ?) = ?").bind(snapshot.poolId, scope, snapshot.commandVersion),
       this.db.prepare("DELETE FROM season_projection WHERE pool_id = ? AND (SELECT projection_version FROM projection_state WHERE scope = ?) = ?").bind(snapshot.poolId, scope, snapshot.commandVersion)
     ];
-    for (const member of snapshot.members) statements.push(this.db.prepare("INSERT INTO membership_projection (pool_id, user_id, pool_name, role, status, projection_version) SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT projection_version FROM projection_state WHERE scope = ?) = ?").bind(snapshot.poolId, member.userId, snapshot.poolName, member.role, member.status, snapshot.commandVersion, scope, snapshot.commandVersion));
+    const format = poolType.parse(snapshot.poolType === undefined ? "share" : snapshot.poolType);
+    for (const member of snapshot.members) statements.push(this.db.prepare("INSERT INTO membership_projection (pool_id, user_id, pool_name, role, status, projection_version, pool_type) SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT projection_version FROM projection_state WHERE scope = ?) = ?").bind(snapshot.poolId, member.userId, snapshot.poolName, member.role, member.status, snapshot.commandVersion, format, scope, snapshot.commandVersion));
     for (const season of snapshot.seasons) statements.push(this.db.prepare("INSERT INTO season_projection (pool_id, season_id, label, state, opened_at, closed_at, projection_version) SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT projection_version FROM projection_state WHERE scope = ?) = ?").bind(snapshot.poolId, season.seasonId, season.label, season.state, season.openedAt, season.closedAt, snapshot.commandVersion, scope, snapshot.commandVersion));
     statements.push(this.db.prepare("UPDATE projection_delivery SET projection_version = ?, delivered_at = ?, updated_at = ?, last_error = NULL WHERE event_id = ?").bind(snapshot.commandVersion, now(), now(), eventId));
     await this.db.batch(statements);

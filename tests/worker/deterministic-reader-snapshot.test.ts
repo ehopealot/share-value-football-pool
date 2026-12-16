@@ -1,5 +1,6 @@
 import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import pollGenerationMigration from "../../src/db/migrations/0002_odds_poll_generation.sql?raw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { OddsIngestion, type IngestionProvider } from "../../src/odds/ingestion";
@@ -115,7 +116,8 @@ beforeEach(async () => {
   if (!migrated) {
     await applyD1Migrations(bindings.DB, [
       { name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) },
-      { name: "0002_odds_poll_generation.sql", queries: pollGenerationMigration.split(";\n").filter(Boolean) }
+      { name: "0002_odds_poll_generation.sql", queries: pollGenerationMigration.split(";\n").filter(Boolean) },
+      poolFormatMigration
     ]);
     migrated = true;
   }

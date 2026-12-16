@@ -1,5 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createWorkerApp } from "../../src/worker/app";
 
@@ -7,7 +8,7 @@ const bindings = env as unknown as { DB: D1Database; POOL_DO: DurableObjectNames
 let migrated = false;
 const app = (user: { id: string; name: string } | null) => createWorkerApp({ db: bindings.DB, pools: bindings.POOL_DO, commandAuthenticatorKey: bindings.POOL_COMMAND_AUTHENTICATOR_KEY, currentUser: async () => user, allowInsecureLocalAuth: true });
 const request = (path: string, body?: unknown) => new Request(`http://127.0.0.1${path}`, { method: body === undefined ? "GET" : "POST", headers: { origin: "http://127.0.0.1", "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-beforeEach(async () => { if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; } await bindings.DB.exec("DELETE FROM membership_projection; DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; DELETE FROM user;"); await bindings.DB.exec("INSERT INTO user (id,name,email,emailVerified,createdAt,updatedAt) VALUES ('owner','Owner','owner@example.test',1,0,0),('visitor','Visitor','visitor@example.test',1,0,0)"); });
+beforeEach(async () => { if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; } await bindings.DB.exec("DELETE FROM membership_projection; DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; DELETE FROM user;"); await bindings.DB.exec("INSERT INTO user (id,name,email,emailVerified,createdAt,updatedAt) VALUES ('owner','Owner','owner@example.test',1,0,0),('visitor','Visitor','visitor@example.test',1,0,0)"); });
 
 describe("account entry reads", () => {
   it("lists projected memberships and exposes only the approved nonmember gate fields", async () => {

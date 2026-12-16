@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { SURVIVOR_RULESET_ID } from "../domain/survivor";
 import { CANONICAL_INTEGER_TEXT_PATTERN } from "../domain/fixed-point";
 import { validateCanonicalMarket } from "../odds/market-semantics";
-import { americanOdds, canonicalIntegerText, positiveCanonicalIntegerText, quoteKey, quoteStraightSemantic, quoteTeaserSemanticBase, teaserSemanticIssues, quoteParlaySemanticBase, parlaySemanticIssues, straightWagerQuoteSnapshot, teaserWagerQuoteSnapshot, parlayWagerQuoteSnapshot, shareOrderQuoteSnapshot, placeStraightWager, placeTeaserWager, placeTeaserWagerShape, placeParlayWager, placeParlayWagerShape, correctedEventResult } from "./commands";
+import { americanOdds, canonicalIntegerText, positiveCanonicalIntegerText, quoteKey, quoteStraightSemantic, quoteTeaserSemanticBase, teaserSemanticIssues, quoteParlaySemanticBase, parlaySemanticIssues, straightWagerQuoteSnapshot, teaserWagerQuoteSnapshot, parlayWagerQuoteSnapshot, shareOrderQuoteSnapshot, placeStraightWager, placeTeaserWager, placeTeaserWagerShape, placeParlayWager, placeParlayWagerShape, correctedEventResult, nflSeasonYear, poolType } from "./commands";
 
 export const idempotencyKey = z.string().min(1).max(128);
 const password = z.string().min(8).max(256);
@@ -13,6 +14,7 @@ export const createPoolRequest = z.object({
   poolName: z.string().trim().min(1).max(100),
   creatorName: z.string().trim().min(1).max(100).optional(),
   password,
+  poolType: poolType.optional(),
   idempotencyKey,
   turnstileToken
 });
@@ -21,7 +23,7 @@ export const updateMemberNicknameRequest = z.object({ displayName: z.string().tr
 const commissionerNotice = z.string().trim().min(1).max(500);
 const commissionerRules = z.string().trim().min(1).max(20000);
 export const updatePoolSettingsRequest = z.object({ poolName: z.string().trim().min(1).max(100).optional(), password: password.optional(), signupsOpen: z.boolean().optional(), maxSideBet: z.string().regex(/^[1-9]\d*$/).optional(), commissionerNotice: commissionerNotice.nullable().optional(), commissionerRules: commissionerRules.nullable().optional(), idempotencyKey }).strict().refine((body) => body.poolName !== undefined || body.password !== undefined || body.signupsOpen !== undefined || body.maxSideBet !== undefined || body.commissionerNotice !== undefined || body.commissionerRules !== undefined, "At least one setting is required.");
-export const createSeasonRequest = z.object({ seasonId: z.string().min(1).max(128), label: z.string().trim().min(1).max(100), defaultOrder: z.object({ mode: z.enum(["shares", "value"]), amountMicros: z.string().regex(/^[1-9]\d*$/) }).optional(), idempotencyKey });
+export const createSeasonRequest = z.object({ seasonId: z.string().min(1).max(128), label: z.string().trim().min(1).max(100), defaultOrder: z.object({ mode: z.enum(["shares", "value"]), amountMicros: z.string().regex(/^[1-9]\d*$/) }).optional(), nflSeasonYear: nflSeasonYear.optional(), idempotencyKey });
 /** `reason` is a deprecated no-op retained for parse compatibility; active OpenSeason and ConfirmSuperBowl routes ignore it. */
 export const seasonCommandRequest = z.object({ idempotencyKey, reason: z.string().trim().min(1).max(500).optional() });
 const auditReason = z.string().trim().min(1).max(500);
@@ -87,6 +89,19 @@ export const ReadPoolView = z.object({
   members: z.array(memberDirectoryEntry), commissioner: z.object({ seasonOrders: z.array(seasonOrders) }).strict().nullable()
 }).strict();
 export type ReadPoolView = z.infer<typeof ReadPoolView>;
+
+// Keep the strict Share response unchanged; Survivor has no Share balances, orders, or pricing.
+const survivorSeason = seasonSummary.pick({ id: true, label: true, createdAt: true }).extend({ rulesetVersion: z.literal(SURVIVOR_RULESET_ID), nflSeasonYear });
+export const ReadSurvivorPoolView = z.object({
+  commandVersion: decimalString,
+  pool: ReadPoolView.shape.pool.omit({ maxSideBetMicros: true }).extend({ poolType: z.literal("survivor") }),
+  activeSeason: survivorSeason.extend({ state: z.literal("active"), openedAt: z.string().datetime(), closedAt: z.null() }).nullable(),
+  nextDraftSeason: survivorSeason.extend({ state: z.literal("draft"), openedAt: z.null(), closedAt: z.null() }).nullable(),
+  closedSeasons: z.array(survivorSeason.extend({ state: z.literal("closed"), openedAt: z.string().datetime(), closedAt: z.string().datetime(), closeReason: z.string().nullable() })),
+  currentMember: ReadPoolView.shape.currentMember.omit({ seasonBalances: true }),
+  members: z.array(memberDirectoryEntry.omit({ email: true }))
+}).strict();
+export type ReadSurvivorPoolView = z.infer<typeof ReadSurvivorPoolView>;
 
 const messageBoardReply = z.object({
   replyId: z.string().min(1), authorDisplayName: z.string().min(1), text: z.string().min(1), createdAt: z.string().datetime()

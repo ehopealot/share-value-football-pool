@@ -1,5 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createAuthBoundary } from "../../src/auth";
 import { DevelopmentMailbox } from "../../src/auth/development-mailbox";
@@ -26,7 +27,7 @@ const bindings = env as unknown as { DB: D1Database; POOL_DO: DurableObjectNames
 const db = bindings.DB;
 let migrated = false;
 const ensureMigrations = async () => {
-  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
 };
 const request = (path: string, body: unknown, headers: Record<string, string> = {}, method = "POST") => new Request(`https://pool.example.test${path}`, { method, headers: { "content-type": "application/json", origin: "https://pool.example.test", ...headers }, body: JSON.stringify(body) });
 const appFor = (user: { id: string; name: string } | null, options: { turnstileSecret?: string; turnstileExpectedHostname?: string; allowInsecureLocalAuth?: boolean; fetcher?: typeof fetch; limiter?: RateLimiter; recentlyAuthenticated?: boolean } = {}) => {

@@ -1,7 +1,35 @@
 import { effectiveLegOdds } from "../domain/parlay";
 import { weekStartOf } from "../domain/betting-week";
+import { ReadSurvivorPoolView } from "../contracts/http";
 
 type Row = Record<string, SqlStorageValue>;
+const first = (sql: SqlStorage, query: string, ...params: SqlStorageValue[]) => sql.exec<Row>(query, ...params).toArray()[0];
+
+export function poolMemberDirectory(sql: SqlStorage, actorId: string, role: string) {
+  const latestBoardActivity = first(sql, "SELECT activity_at FROM message_board_entry WHERE parent_post_id IS NULL ORDER BY activity_at DESC, id DESC LIMIT 1");
+  const boardRead = first(sql, "SELECT last_read_at FROM message_board_read WHERE member_id = ?", actorId);
+  const hasUnreadBoard = latestBoardActivity?.activity_at != null && (boardRead?.last_read_at == null || String(latestBoardActivity.activity_at) > String(boardRead.last_read_at));
+  return {
+    currentMember: { memberId: actorId, role, hasUnreadBoard },
+    members: [...sql.exec<Row>("SELECT user_id, display_name, role, status FROM member ORDER BY joined_at, user_id")].map((member) => ({ memberId: String(member.user_id), displayName: String(member.display_name), role: String(member.role), status: String(member.status) }))
+  };
+}
+
+export function shapeSurvivorPool(sql: SqlStorage, actorId: string, role: string, commandVersion: string): ReadSurvivorPoolView {
+  const pool = sql.exec<Row>("SELECT id, slug, name, commissioner_id, signups_open, commissioner_notice, commissioner_rules, pool_type FROM pool LIMIT 1").one();
+  const seasons = [...sql.exec<Row>("SELECT id, label, state, ruleset_version, nfl_season_year, created_at, opened_at, closed_at, close_reason FROM season ORDER BY closed_at DESC, id ASC")].map(row => ({
+    id: row.id, label: row.label, state: row.state, rulesetVersion: row.ruleset_version, nflSeasonYear: row.nfl_season_year, createdAt: row.created_at,
+    openedAt: row.opened_at, closedAt: row.closed_at, ...(row.state === "closed" ? { closeReason: row.close_reason } : {})
+  }));
+  return ReadSurvivorPoolView.parse({
+    commandVersion,
+    pool: { poolId: pool.id, slug: pool.slug, name: pool.name, commissionerId: pool.commissioner_id, signupsOpen: Boolean(pool.signups_open), commissionerNotice: pool.commissioner_notice, commissionerRules: pool.commissioner_rules, poolType: pool.pool_type },
+    activeSeason: seasons.find(season => season.state === "active") ?? null,
+    nextDraftSeason: seasons.find(season => season.state === "draft") ?? null,
+    closedSeasons: seasons.filter(season => season.state === "closed"),
+    ...poolMemberDirectory(sql, actorId, role)
+  });
+}
 
 const isSafeNonnegativeScore = (value: SqlStorageValue): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 

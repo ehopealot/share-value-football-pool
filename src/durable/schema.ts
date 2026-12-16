@@ -2,7 +2,9 @@ import { SHARE_POOL_RULESET_ID } from "../domain/teaser-table";
 import { seasonClosureReminderDdl } from "./season-closure-reminder";
 
 /** PoolDO-local authority schema. Accounting amounts are canonical integer TEXT, never REAL. */
-export const poolTableDdl = `CREATE TABLE IF NOT EXISTS pool (id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL, commissioner_id TEXT NOT NULL, password_hash TEXT NOT NULL, password_version INTEGER NOT NULL, signups_open INTEGER NOT NULL, max_side_bet_micros TEXT NOT NULL DEFAULT '800000000', commissioner_notice TEXT CHECK(commissioner_notice IS NULL OR length(trim(commissioner_notice)) BETWEEN 1 AND 500), active_season_id TEXT, command_version TEXT NOT NULL)`;
+const poolTypeColumn = "pool_type TEXT NOT NULL DEFAULT 'share' CHECK(pool_type IN ('share','survivor'))";
+const nflSeasonYearColumn = "nfl_season_year INTEGER CHECK(nfl_season_year IS NULL OR (typeof(nfl_season_year) = 'integer' AND nfl_season_year BETWEEN 1920 AND 9999))";
+export const poolTableDdl = `CREATE TABLE IF NOT EXISTS pool (id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL, commissioner_id TEXT NOT NULL, password_hash TEXT NOT NULL, password_version INTEGER NOT NULL, signups_open INTEGER NOT NULL, max_side_bet_micros TEXT NOT NULL DEFAULT '800000000', commissioner_notice TEXT CHECK(commissioner_notice IS NULL OR length(trim(commissioner_notice)) BETWEEN 1 AND 500), active_season_id TEXT, command_version TEXT NOT NULL, ${poolTypeColumn})`;
 export const poolSchema = [
   poolTableDdl,
   `CREATE TABLE IF NOT EXISTS member (user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('commissioner','member')), status TEXT NOT NULL CHECK(status IN ('active','suspended')), joined_at TEXT NOT NULL)`,
@@ -10,7 +12,7 @@ export const poolSchema = [
   `CREATE TABLE IF NOT EXISTS message_board_read (member_id TEXT PRIMARY KEY, last_read_at TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS message_board_thread_activity_idx ON message_board_entry(parent_post_id, activity_at DESC, created_at ASC, id ASC)`,
   `CREATE INDEX IF NOT EXISTS message_board_reply_order_idx ON message_board_entry(parent_post_id, created_at ASC, id ASC)`,
-  `CREATE TABLE IF NOT EXISTS season (id TEXT PRIMARY KEY, label TEXT NOT NULL, ruleset_version TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('draft','active','closed')), created_at TEXT NOT NULL, opened_at TEXT, closed_at TEXT, close_reason TEXT, float_micros TEXT NOT NULL, notional_micros TEXT NOT NULL, default_mode TEXT, default_amount_micros TEXT, command_version TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS season (id TEXT PRIMARY KEY, label TEXT NOT NULL, ruleset_version TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('draft','active','closed')), created_at TEXT NOT NULL, opened_at TEXT, closed_at TEXT, close_reason TEXT, float_micros TEXT NOT NULL, notional_micros TEXT NOT NULL, default_mode TEXT, default_amount_micros TEXT, command_version TEXT NOT NULL, ${nflSeasonYearColumn})`,
   `CREATE TABLE IF NOT EXISTS share_account (season_id TEXT NOT NULL, member_id TEXT NOT NULL, available_micros TEXT NOT NULL, locked_micros TEXT NOT NULL, row_version TEXT NOT NULL, PRIMARY KEY(season_id, member_id))`,
   `CREATE TABLE IF NOT EXISTS share_order (id TEXT PRIMARY KEY, season_id TEXT NOT NULL, member_id TEXT NOT NULL, actor_id TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('shares','value')), requested_micros TEXT NOT NULL, shares_micros TEXT NOT NULL, value_micros TEXT NOT NULL, price_micros TEXT NOT NULL, reversal_of TEXT, reason TEXT NOT NULL, command_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ledger_entry (id TEXT PRIMARY KEY, season_id TEXT NOT NULL, member_id TEXT NOT NULL, actor_id TEXT NOT NULL, available_delta TEXT NOT NULL, locked_delta TEXT NOT NULL, float_delta TEXT NOT NULL, notional_delta TEXT NOT NULL, causation_id TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL)`,
@@ -67,6 +69,7 @@ export const migrateAdditivePoolStorage = (sql: SqlStorage): void => {
   // Historical draft rows have no lifecycle timestamp. The fixed epoch makes their backfill stable across restarts.
   sql.exec("UPDATE season SET created_at = COALESCE(NULLIF(created_at, ''), opened_at, closed_at, '1970-01-01T00:00:00.000Z') WHERE created_at IS NULL OR created_at = ''");
   if (!columns.some((column) => column.name === "ruleset_version")) sql.exec("ALTER TABLE season ADD COLUMN ruleset_version TEXT");
+  if (!columns.some((column) => column.name === "nfl_season_year")) sql.exec(`ALTER TABLE season ADD COLUMN ${nflSeasonYearColumn}`);
   // Seasons created before ruleset snapshots all used the sole fixed table available at that time.
   sql.exec("UPDATE season SET ruleset_version = ? WHERE ruleset_version IS NULL OR ruleset_version = ''", SHARE_POOL_RULESET_ID);
   const wagerLegColumns = [...sql.exec<{ name: string }>("PRAGMA table_info(wager_leg)")];
@@ -76,6 +79,7 @@ export const migrateAdditivePoolStorage = (sql: SqlStorage): void => {
   if (!poolColumns.some((column) => column.name === "max_side_bet_micros")) sql.exec("ALTER TABLE pool ADD COLUMN max_side_bet_micros TEXT NOT NULL DEFAULT '800000000'");
   sql.exec("UPDATE pool SET max_side_bet_micros = '800000000' WHERE max_side_bet_micros IS NULL OR max_side_bet_micros = ''");
   if (!poolColumns.some((column) => column.name === "commissioner_notice")) sql.exec("ALTER TABLE pool ADD COLUMN commissioner_notice TEXT CHECK(commissioner_notice IS NULL OR length(trim(commissioner_notice)) BETWEEN 1 AND 500)");
+  if (!poolColumns.some((column) => column.name === "pool_type")) sql.exec(`ALTER TABLE pool ADD COLUMN ${poolTypeColumn}`);
   // SQLite cannot relax a column CHECK in place, so a deployed rules column still carrying the
   // original 4000 bound rebuilds the pool table under the canonical DDL. The copy runs only while
   // the fresh table is empty, so a crash between copy and drop resumes without duplicating the row.
@@ -86,7 +90,8 @@ export const migrateAdditivePoolStorage = (sql: SqlStorage): void => {
     sql.exec(poolTableDdl);
     const rebuiltColumns = [...sql.exec<{ name: string }>("PRAGMA table_info(pool)")];
     if (!rebuiltColumns.some((column) => column.name === "commissioner_rules")) sql.exec("ALTER TABLE pool ADD COLUMN commissioner_rules TEXT CHECK(commissioner_rules IS NULL OR length(trim(commissioner_rules)) BETWEEN 1 AND 20000)");
-    sql.exec("INSERT INTO pool (id, slug, name, commissioner_id, password_hash, password_version, signups_open, max_side_bet_micros, commissioner_notice, commissioner_rules, active_season_id, command_version) SELECT id, slug, name, commissioner_id, password_hash, password_version, signups_open, max_side_bet_micros, commissioner_notice, commissioner_rules, active_season_id, command_version FROM pool_rules_limit_migration WHERE NOT EXISTS (SELECT 1 FROM pool)");
+    const legacyPoolType = [...sql.exec<{ name: string }>("PRAGMA table_info(pool_rules_limit_migration)")].some((column) => column.name === "pool_type") ? "pool_type" : "'share'";
+    sql.exec(`INSERT INTO pool (id, slug, name, commissioner_id, password_hash, password_version, signups_open, max_side_bet_micros, commissioner_notice, commissioner_rules, active_season_id, command_version, pool_type) SELECT id, slug, name, commissioner_id, password_hash, password_version, signups_open, max_side_bet_micros, commissioner_notice, commissioner_rules, active_season_id, command_version, ${legacyPoolType} FROM pool_rules_limit_migration WHERE NOT EXISTS (SELECT 1 FROM pool)`);
     sql.exec("DROP TABLE pool_rules_limit_migration");
   }
   if (![...sql.exec<{ name: string }>("PRAGMA table_info(pool)")].some((column) => column.name === "commissioner_rules")) sql.exec("ALTER TABLE pool ADD COLUMN commissioner_rules TEXT CHECK(commissioner_rules IS NULL OR length(trim(commissioner_rules)) BETWEEN 1 AND 20000)");

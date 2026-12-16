@@ -1,5 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PoolRegistry } from "../../src/services/pool-registry";
 import type { InitializePoolInput, PoolCommandClient } from "../../src/services/pool-command-client";
@@ -23,7 +24,7 @@ const db = (env as unknown as { DB: D1Database }).DB;
 const material = { creatorName: "U1", poolName: "Friday Pool", password: "test-command-password" };
 let migrated = false;
 beforeEach(async () => {
-  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
   await db.exec("DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; INSERT OR IGNORE INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'U1', 'u1@example.test', 1, 0, 0), ('u2', 'U2', 'u2@example.test', 1, 0, 0);");
 });
 

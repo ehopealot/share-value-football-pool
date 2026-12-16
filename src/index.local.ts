@@ -54,6 +54,7 @@ const localWorker: ExportedHandler<LocalEnv> = {
       authHandler: auth.handler, limiter: poolMutationLimiter,
       authAbuseGuard: createAuthAbuseGuard({ secret: turnstileSecret, allowInsecureLocalAuth: true, limiter: authLimiter }),
       allowInsecureLocalAuth: true, queue: env.POOL_EVENTS, spaAssets: env.ASSETS,
+      survivorCreationEnabled: nflSeasonReplay && isLoopbackHostname(new URL(request.url).hostname),
       oddsConfigured: false, backupConfigured: !nflSeasonReplay && backupConfigured(env),
       opsOperatorUserIds: env.OPS_OPERATOR_USER_IDS, opsServiceToken: env.OPS_SERVICE_TOKEN,
       matchupDetailsLimiter, matchupCache: (caches as unknown as { default: EspnMatchupCache }).default,

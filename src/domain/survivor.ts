@@ -1,0 +1,1 @@
+export const SURVIVOR_RULESET_ID = "SURVIVOR_V1";

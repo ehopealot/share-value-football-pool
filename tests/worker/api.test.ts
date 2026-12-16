@@ -1,5 +1,6 @@
 import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import pollGenerationMigration from "../../src/db/migrations/0002_odds_poll_generation.sql?raw";
 import { OddsIngestion } from "../../src/odds/ingestion";
 import type { ProviderEvent } from "../../src/odds/types";
@@ -28,7 +29,7 @@ async function setupPool(poolId: string, slug: string) {
 }
 
 beforeEach(async () => {
-  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, { name: "0002_odds_poll_generation.sql", queries: pollGenerationMigration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, { name: "0002_odds_poll_generation.sql", queries: pollGenerationMigration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
   await bindings.DB.exec("DELETE FROM market_offer; DELETE FROM sports_event; DELETE FROM odds_ingestion; DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; INSERT OR IGNORE INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner', 'Owner', 'owner-api@example.test', 1, 0, 0), ('member', 'Member', 'member-api@example.test', 1, 0, 0); INSERT INTO odds_ingestion (provider, last_polled_at, last_success_at, last_error) VALUES ('odds', '2100-01-01T00:00:00.000Z', '2100-01-01T00:00:00.000Z', NULL);");
 });
 
