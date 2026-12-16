@@ -4,22 +4,23 @@
 
 With Playwright Chromium installed (`npx playwright install chromium`), run `npm run test:e2e:nfl-season`. The smoke test runs the same 18-week timeline twice on fresh, migrated local storage and compares the canonical evidence and registered deadline evidence across runs. Once Survivor is wired, use `npm run test:e2e:nfl-season -- --grep 'Survivor'` to focus on that format, not to reproduce the full gate.
 
-Phase 0 verifies the harness, provider publication, canonical results and odds, the authenticated odds surface at kickoff, and one real scheduled outbox drain. The regular `ci` job verifies fixture integrity and intentional mismatch detection in Vitest. This phase does **not** exercise Survivor, Super Contest, Picks, official NFL week publication, or frozen contest sheets.
+Phase 0 verifies the harness, provider publication, canonical results and odds, the authenticated odds surface at kickoff, and one real scheduled outbox drain. The replay job verifies the executed Vitest fixture and intentional mismatch cases against `scripts/nfl-season-fixture-manifest.ts`, in addition to the regular `ci` suite. This phase does **not** exercise Survivor, Super Contest, Picks, official NFL week publication, or frozen contest sheets.
 
 ## Required CI check and evidence
 
 The `CI` workflow's **NFL season replay** job runs on pull requests and pushes to `main`. It checks the actual Playwright JSON results against the explicit `requiredCases` manifest in `scripts/verify-nfl-season-replay.ts`. The sole required browser case in Phase 0 is the 18-week harness smoke. A case that is missing, skipped, duplicated, or not passed on its first run fails the job. Add the corresponding cases to the manifest as each real format is delivered. Production deployment waits for both `ci` and `NFL season replay`; the existing full PR browser suite, including Share regressions, remains advisory and unchanged.
 
-Download the `nfl-season-replay` artifact from the workflow run. It contains `nfl-season-report.json` (executed cases and assertion details), `nfl-replay-run-*-weeks.json` (time, event counts, canonical digests, final lines and scores, and comparison status per week), and available `trace.zip` files from failed tests. A mismatch names the failing week and step; game comparisons print both rows. Partial reports are saved on assertion failure. Missing cases or failures before a browser context opens will not have a browser trace. Locally, the comparison files and any trace are under `test-results/`; open a trace with `npx playwright show-trace <path-to-trace.zip>`.
+Download the `nfl-season-replay` artifact from the workflow run. It contains `nfl-fixtures.json` (executed Vitest cases), `nfl-season-report.json` (executed cases and assertion details), `nfl-replay-run-*-weeks.json` (time, event counts, canonical digests, final lines and scores, and comparison status per week), and available `trace.zip` files from failed tests. A mismatch names the failing week and step; game comparisons print both rows. Partial reports are saved on assertion failure. Missing cases or failures before a browser context opens will not have a browser trace. Locally, the comparison files and any trace are under `test-results/`; open a trace with `npx playwright show-trace <path-to-trace.zip>`.
 
 To reproduce CI's manifest check locally, run:
 
 ```sh
+npx vitest run tests/fixtures/nfl-season.test.ts --reporter=json --outputFile=test-results/nfl-fixtures.json
 PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/nfl-season-report.json npm run test:e2e:nfl-season -- --forbid-only --retries=0 --reporter=line,json --output=test-results/nfl-season
-node --import tsx scripts/verify-nfl-season-replay.ts test-results/nfl-season-report.json
+node --import tsx scripts/verify-nfl-season-replay.ts test-results/nfl-season-report.json test-results/nfl-fixtures.json
 ```
 
-Both commands must pass.
+All three commands must pass.
 
 A repository maintainer must make this a merge requirement in GitHub. Once the workflow has reported the check, edit the active branch ruleset for `main` (**Settings → Rules → Rulesets**) or its classic branch protection rule (**Settings → Branches**). Enable required status checks and add the **NFL season replay** check from **GitHub Actions** (under the `CI` workflow) alongside existing required checks. Do not require the advisory `e2e` check. Confirm the next PR lists the replay check as required; the workflow alone cannot enforce merge protection.
 

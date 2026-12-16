@@ -80,7 +80,8 @@ describe("GitHub Actions CI and production deployment", () => {
     expect(replay).toMatch(/PLAYWRIGHT_JSON_OUTPUT_FILE: test-results\/nfl-season-report\.json/);
     expect(replay).toMatch(/^        run: npm run test:e2e:nfl-season -- --forbid-only --retries=0 --reporter=line,json --output=test-results\/nfl-season$/m);
     expect(packageManifest.scripts["test:e2e:nfl-season"]).toBe("playwright test e2e/nfl-season.spec.ts");
-    expect(replay).toMatch(/- name: Verify required replay cases\n        if: \$\{\{ !cancelled\(\) \}\}\n        run: node --import tsx scripts\/verify-nfl-season-replay\.ts test-results\/nfl-season-report\.json/);
+    expect(replay).toContain("vitest run tests/fixtures/nfl-season.test.ts --reporter=json --outputFile=test-results/nfl-fixtures.json");
+    expect(replay).toMatch(/- name: Verify required replay cases\n        if: \$\{\{ !cancelled\(\) \}\}\n        run: node --import tsx scripts\/verify-nfl-season-replay\.ts test-results\/nfl-season-report\.json test-results\/nfl-fixtures\.json/);
     expect(replay).toMatch(/- name: Upload NFL season replay evidence\n        if: \$\{\{ !cancelled\(\) \}\}\n        uses: actions\/upload-artifact@[0-9a-f]{40}/);
     expect(replay).toMatch(/path: \|\n            test-results\/nfl-season-report\.json\n            test-results\/nfl-season\//);
     expect(readFileSync(resolve(root, "e2e/nfl-season.spec.ts"), "utf8")).toContain('trace: "retain-on-failure"');

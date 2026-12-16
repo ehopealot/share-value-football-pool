@@ -371,8 +371,8 @@ export class PoolDO {
         if (futureLeg) throw new Error("WAGER_NOT_STARTED");
       }
       const closed = command.type === "VoidWager"
-        ? voidWager(sql, wager, command.actorId, command.reason, command.commandId)
-        : correctWager(sql, wager, command.actorId, command.reason, command.commandId, command.correctedResults);
+        ? voidWager(sql, wager, command.actorId, command.reason, command.commandId, this.contestTime().toISOString())
+        : correctWager(sql, wager, command.actorId, command.reason, command.commandId, command.correctedResults, this.contestTime().toISOString());
       sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), command.actorId, command.type === "VoidWager" ? "void_wager" : "regrade_wager", command.wagerId, command.reason, command.commandId, this.contestTime().toISOString());
       const commandVersion = this.bumpVersion(sql);
       for (const season of closed) {
@@ -434,11 +434,11 @@ export class PoolDO {
     }
     if (command.type === "ExecuteShareOrder") {
       this.requireActiveMember(sql, command.memberId);
-      const result = executeShareOrder(sql, command);
+      const result = executeShareOrder(sql, command, this.contestTime().toISOString());
       return { ...result, commandVersion: this.bumpVersion(sql) };
     }
     if (command.type === "ReverseShareOrder") {
-      const result = reverseShareOrder(sql, command);
+      const result = reverseShareOrder(sql, command, this.contestTime().toISOString());
       sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, 'reverse_share_order', ?, ?, ?, ?)", crypto.randomUUID(), command.actorId, command.orderId, command.reason, command.commandId, this.contestTime().toISOString());
       return { ...result, commandVersion: this.bumpVersion(sql) };
     }

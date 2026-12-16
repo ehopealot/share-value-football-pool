@@ -3,6 +3,19 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { requiredFixtures, verifyFixtures } from "../scripts/nfl-season-fixture-manifest";
+
+it("requires every fixture and negative check to execute exactly once and pass", () => {
+  const assertionResults = requiredFixtures.map(title => ({ title, status: "passed" }));
+  const check = (rows: typeof assertionResults) => verifyFixtures({ testResults: [{ name: resolve("tests/fixtures/nfl-season.test.ts"), assertionResults: rows }] });
+  expect(requiredFixtures).toContain("rejects the wrong elimination week and premature winner");
+  expect(requiredFixtures).toContain("accounts for every Survivor member, used team, miss and elimination");
+  expect(() => check(assertionResults)).not.toThrow();
+  expect(() => check([])).toThrow(/missing/);
+  expect(() => check(assertionResults.slice(1))).toThrow(/missing/);
+  expect(() => check([...assertionResults, assertionResults[0]])).toThrow(/duplicate/);
+  expect(() => check([{ ...assertionResults[0], status: "pending" }, ...assertionResults.slice(1)])).toThrow(/pending/);
+});
 
 const verifier = resolve(import.meta.dirname, "../scripts/verify-nfl-season-replay.ts");
 // Playwright JSON paths are relative to the configured testDir, not the repository root.
@@ -17,7 +30,10 @@ function verify(json?: unknown) {
   try {
     const path = join(directory, "report.json");
     if (json !== undefined) writeFileSync(path, JSON.stringify(json));
-    const result = spawnSync(process.execPath, ["--import", "tsx", verifier, path], { encoding: "utf8", timeout: 10_000 });
+    const fixtures = join(directory, "fixtures.json");
+    const assertionResults = requiredFixtures.map(title => ({ title, status: "passed" }));
+    writeFileSync(fixtures, JSON.stringify({ testResults: [{ name: resolve("tests/fixtures/nfl-season.test.ts"), assertionResults }] }));
+    const result = spawnSync(process.execPath, ["--import", "tsx", verifier, path, fixtures], { encoding: "utf8", timeout: 10_000 });
     if (result.error) throw result.error;
     return { exitCode: result.status, output: `${result.stdout}${result.stderr}` };
   } finally {

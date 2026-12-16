@@ -2,7 +2,7 @@ import { deepStrictEqual } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import type { APIResponse, Page } from "@playwright/test";
-import { expect, nflSeasonTest as test } from "./fixtures/local-worker";
+import { expect, nflSeasonTest } from "./fixtures/local-worker";
 import { NflSeasonReplay } from "./fixtures/nfl-season/replay";
 import { results } from "./fixtures/nfl-season/results";
 import { weeks } from "./fixtures/nfl-season/schedule";
@@ -66,14 +66,23 @@ function checkCanonical(evidence: ReplayEvidence, week: number, asOf: string) {
   }
 }
 
+const test = nflSeasonTest.extend<{ reports: ReplayReport[] }>({
+  reports: async ({}, use, testInfo) => {
+    const reports: ReplayReport[] = [];
+    try { await use(reports); } finally {
+      for (const [i, report] of reports.entries()) {
+        await writeFile(testInfo.outputPath(`nfl-replay-run-${i + 1}-weeks.json`), JSON.stringify(report, null, 2));
+      }
+    }
+  }
+});
 test.use({ trace: "retain-on-failure" });
-test("NFL season replay harness smoke: 18 weeks of canonical inputs and controlled time", async ({ browser, runNflSeasonWorker }, testInfo) => {
+test("NFL season replay harness smoke: 18 weeks of canonical inputs and controlled time", async ({ browser, reports, runNflSeasonWorker }) => {
   test.setTimeout(360_000);
-  const reports: ReplayReport[] = [];
   for (const run of [1, 2]) {
     const report: ReplayReport = { scope: "Phase 0 canonical feed, odds UI and registered outbox alarm; no NFL pool format exercised", weeks: [] };
     reports.push(report);
-    try {
+    await test.step(`Fresh replay ${run}`, async () => {
       await runNflSeasonWorker(async ({ baseURL }) => {
         const replay = new NflSeasonReplay(baseURL);
         const context = await browser.newContext({ timezoneId: "America/Los_Angeles" });
@@ -150,9 +159,7 @@ test("NFL season replay harness smoke: 18 weeks of canonical inputs and controll
           expect(report.weeks.at(-1)?.steps.at(-1)).toMatchObject({ visibleGames: 272, finals: 272 });
         } finally { await context.close(); }
       });
-    } finally {
-      await writeFile(testInfo.outputPath(`nfl-replay-run-${run}-weeks.json`), JSON.stringify(report, null, 2));
-    }
+    });
   }
   expect(reports[1], "canonical and deadline evidence must reproduce on fresh storage").toEqual(reports[0]);
 });

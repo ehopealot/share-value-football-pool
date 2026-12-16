@@ -76,13 +76,15 @@ jobs:
           # Match the advisory browser job's install when the runner's Chrome apt source is inconsistent.
           sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources
           ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Run NFL season fixture checks
+        run: ./node_modules/.bin/vitest run tests/fixtures/nfl-season.test.ts --reporter=json --outputFile=test-results/nfl-fixtures.json
       - name: Run NFL season replay
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/nfl-season-report.json
         run: npm run test:e2e:nfl-season -- --forbid-only --retries=0 --reporter=line,json --output=test-results/nfl-season
       - name: Verify required replay cases
         if: ${{ !cancelled() }}
-        run: node --import tsx scripts/verify-nfl-season-replay.ts test-results/nfl-season-report.json
+        run: node --import tsx scripts/verify-nfl-season-replay.ts test-results/nfl-season-report.json test-results/nfl-fixtures.json
       - name: Upload NFL season replay evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -91,6 +93,7 @@ jobs:
           path: |
             test-results/nfl-season-report.json
             test-results/nfl-season/
+            test-results/nfl-fixtures.json
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

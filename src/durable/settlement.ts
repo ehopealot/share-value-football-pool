@@ -13,19 +13,19 @@ type Sql = { exec(query: string, ...params: SqlStorageValue[]): Iterable<Record<
 type Row = Record<string, SqlStorageValue>;
 const first = (sql: Sql, query: string, ...params: SqlStorageValue[]) => [...sql.exec(query, ...params)][0];
 const currentSettlement = (sql: Sql, wagerId: SqlStorageValue) => first(sql, "SELECT s.* FROM settlement s WHERE s.wager_id = ? AND s.outcome <> 'reversal' AND NOT EXISTS (SELECT 1 FROM settlement r WHERE r.reversal_of = s.id) ORDER BY s.created_at DESC LIMIT 1", wagerId);
-const iso = () => new Date().toISOString();
+
 
 type GradedResult = { grades: LegGrade[]; outcome: "win" | "loss" | "refund"; profit: bigint; odds: number | null };
 const resultKey = (eventId: string, league: string) => `${eventId}\u0000${league}`;
 export const providerResultIdentity = (result: FinalResultVersion) => `${resultKey(result.eventId, result.league)}\u0000${result.correctionVersion}`;
-const appendProviderResults = (sql: Sql, seasonId: string, results: readonly FinalResultVersion[], observedAt: ReadonlyMap<string, string>): void => {
+const appendProviderResults = (sql: Sql, seasonId: string, results: readonly FinalResultVersion[], observedAt: ReadonlyMap<string, string>, at: string): void => {
   const compare = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
   const ordered = [...new Map(results.map((result) => [providerResultIdentity(result), result])).values()].sort((left, right) =>
     compare(left.eventId, right.eventId) || compare(left.league, right.league) || compare(left.correctionVersion, right.correctionVersion)
   );
   let next = Number(first(sql, "SELECT COALESCE(MAX(append_order), 0) AS value FROM season_provider_result WHERE season_id = ?", seasonId)?.value ?? 0) + 1;
   for (const result of ordered) {
-    const inserted = [...sql.exec("INSERT OR IGNORE INTO season_provider_result (season_id, event_id, league, correction_version, result_json, observed_at, append_order) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING append_order", seasonId, result.eventId, result.league, result.correctionVersion, JSON.stringify(result), observedAt.get(providerResultIdentity(result)) ?? iso(), next)][0];
+    const inserted = [...sql.exec("INSERT OR IGNORE INTO season_provider_result (season_id, event_id, league, correction_version, result_json, observed_at, append_order) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING append_order", seasonId, result.eventId, result.league, result.correctionVersion, JSON.stringify(result), observedAt.get(providerResultIdentity(result)) ?? at, next)][0];
     if (inserted) next++;
   }
 };
@@ -86,6 +86,7 @@ const updateObservedLegs = (sql: Sql, legs: readonly Row[], grades: readonly Leg
 
 /** Applies final/corrected D1 results to accepted immutable ticket legs in active seasons. */
 export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], observedAt: ReadonlyMap<string, string> = new Map(), clock: Clock = systemClock): number {
+  const at = clock.now().toISOString();
   const byEvent = new Map(results.map((result) => [resultKey(result.eventId, result.league), result]));
   let settled = 0;
   const applied: Array<{ wager: Row; source: FinalResultVersion[]; identity: Array<{ eventId: string; correctionVersion: string }>; priorResultVersion?: string }> = [];
@@ -115,7 +116,7 @@ export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], o
       // reopened by another incomplete provider observation. Commissioner
       // corrections remain authoritative until the provider set is complete.
       if (!prior || !automaticPartialLoss(prior, legs)) continue;
-      reversePrior(sql, wager, prior);
+      reversePrior(sql, wager, prior, at);
       sql.exec("UPDATE wager SET status = 'open', settled_result_version = NULL WHERE id = ?", wager.id);
       applied.push({ wager, source, identity: source.map((result) => ({ eventId: result.eventId, correctionVersion: result.correctionVersion })), priorResultVersion: String(prior.result_version) });
       settled++;
@@ -123,15 +124,15 @@ export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], o
     }
     const { outcome, profit, odds } = graded;
     const risk = parseIntegerText(String(wager.risk_micros));
-    if (prior) reversePrior(sql, wager, prior);
-    apply(sql, wager, outcome, risk, profit, odds, version, JSON.stringify(source), prior ? String(prior.id) : null);
+    if (prior) reversePrior(sql, wager, prior, at);
+    apply(sql, wager, outcome, risk, profit, odds, version, JSON.stringify(source), prior ? String(prior.id) : null, at);
     applied.push({ wager, source, identity: source.map((result) => ({ eventId: result.eventId, correctionVersion: result.correctionVersion })), ...(prior ? { priorResultVersion: String(prior.result_version) } : {}) });
     settled++;
   }
   const evidenceBySeason = new Map<string, FinalResultVersion[]>();
   for (const event of applied) evidenceBySeason.set(String(event.wager.season_id), [...(evidenceBySeason.get(String(event.wager.season_id)) ?? []), ...event.source]);
-  for (const [seasonId, evidence] of [...evidenceBySeason].sort(([left], [right]) => left.localeCompare(right))) appendProviderResults(sql, seasonId, evidence, observedAt);
-  const closed = closeEligibleSeasons(sql, results, observedAt);
+  for (const [seasonId, evidence] of [...evidenceBySeason].sort(([left], [right]) => left.localeCompare(right))) appendProviderResults(sql, seasonId, evidence, observedAt, at);
+  const closed = closeEligibleSeasons(sql, at, results, observedAt);
   if (settled || closed.length) {
     const pool = first(sql, "SELECT id, command_version FROM pool LIMIT 1")!;
     const version = (BigInt(String(pool.command_version)) + 1n).toString();
@@ -144,24 +145,24 @@ export function settleWagers(sql: Sql, results: readonly FinalResultVersion[], o
   return settled;
 }
 
-function reversePrior(sql: Sql, wager: Row, prior: Row, actorId = "system", reason: string | null = null): void {
+function reversePrior(sql: Sql, wager: Row, prior: Row, at: string, actorId = "system", reason: string | null = null): void {
   const returnMicros = parseIntegerText(String(prior.return_micros)); const profit = parseIntegerText(String(prior.profit_micros));
   const priorOutcome = String(prior.outcome);
   // Regrading restores the original locked risk before applying its replacement outcome.
   const available = -(returnMicros); const locked = parseIntegerText(String(wager.risk_micros));
   // Settlement rows keep the internal win/loss/refund vocabulary; won/lost is the published/wager-status vocabulary.
   const float = priorOutcome === "win" ? -profit : priorOutcome === "loss" ? parseIntegerText(String(wager.risk_micros)) : 0n;
-  applyLedger(sql, wager, available, locked, float, `reversal:${prior.id}`, "settlement_reversal", actorId);
-  sql.exec("INSERT INTO settlement (id, wager_id, result_version, outcome, return_micros, profit_micros, settled_odds, source_result_json, reversal_of, actor_id, reason, created_at) VALUES (?, ?, ?, 'reversal', ?, ?, NULL, ?, ?, ?, ?, ?)", crypto.randomUUID(), wager.id, String(prior.result_version), (-returnMicros).toString(), (-profit).toString(), String(prior.source_result_json), prior.id, actorId, reason, iso());
+  applyLedger(sql, wager, available, locked, float, `reversal:${prior.id}`, "settlement_reversal", actorId, at);
+  sql.exec("INSERT INTO settlement (id, wager_id, result_version, outcome, return_micros, profit_micros, settled_odds, source_result_json, reversal_of, actor_id, reason, created_at) VALUES (?, ?, ?, 'reversal', ?, ?, NULL, ?, ?, ?, ?, ?)", crypto.randomUUID(), wager.id, String(prior.result_version), (-returnMicros).toString(), (-profit).toString(), String(prior.source_result_json), prior.id, actorId, reason, at);
 }
-function apply(sql: Sql, wager: Row, outcome: string, risk: bigint, profit: bigint, odds: number | null, version: string, source: string, reversalOf: string | null, actorId = "system", reason: string | null = null): void {
+function apply(sql: Sql, wager: Row, outcome: string, risk: bigint, profit: bigint, odds: number | null, version: string, source: string, reversalOf: string | null, at: string, actorId = "system", reason: string | null = null): void {
   const available = outcome === "win" ? risk + profit : outcome === "refund" ? risk : 0n;
   const locked = -risk; const float = outcome === "win" ? profit : outcome === "loss" ? -risk : 0n;
-  applyLedger(sql, wager, available, locked, float, String(wager.id), "settlement", actorId);
+  applyLedger(sql, wager, available, locked, float, String(wager.id), "settlement", actorId, at);
   sql.exec("UPDATE wager SET status = ?, settled_result_version = ? WHERE id = ?", outcome === "win" ? "won" : outcome === "loss" ? "lost" : "refunded", version, wager.id);
-  sql.exec("INSERT INTO settlement (id, wager_id, result_version, outcome, return_micros, profit_micros, settled_odds, source_result_json, reversal_of, actor_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), wager.id, version, outcome, available.toString(), profit.toString(), outcome === "win" ? odds : null, source, reversalOf, actorId, reason, iso());
+  sql.exec("INSERT INTO settlement (id, wager_id, result_version, outcome, return_micros, profit_micros, settled_odds, source_result_json, reversal_of, actor_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), wager.id, version, outcome, available.toString(), profit.toString(), outcome === "win" ? odds : null, source, reversalOf, actorId, reason, at);
 }
-function applyLedger(sql: Sql, wager: Row, available: bigint, locked: bigint, float: bigint, causation: string, kind: string, actorId = "system"): void {
+function applyLedger(sql: Sql, wager: Row, available: bigint, locked: bigint, float: bigint, causation: string, kind: string, actorId: string, at: string): void {
   const account = first(sql, "SELECT available_micros, locked_micros FROM share_account WHERE season_id = ? AND member_id = ?", wager.season_id, wager.owner_id)!;
   const nextAvailable = parseIntegerText(String(account.available_micros)) + available; const nextLocked = parseIntegerText(String(account.locked_micros)) + locked;
   if (nextAvailable < 0n || nextLocked < 0n) throw new Error("NEGATIVE_ACCOUNT");
@@ -169,25 +170,25 @@ function applyLedger(sql: Sql, wager: Row, available: bigint, locked: bigint, fl
   if (nextFloat < 0n) throw new Error("NEGATIVE_FLOAT");
   sql.exec("UPDATE share_account SET available_micros = ?, locked_micros = ?, row_version = row_version + 1 WHERE season_id = ? AND member_id = ?", nextAvailable.toString(), nextLocked.toString(), wager.season_id, wager.owner_id);
   sql.exec("UPDATE season SET float_micros = ? WHERE id = ?", nextFloat.toString(), wager.season_id);
-  sql.exec("INSERT INTO ledger_entry (id, season_id, member_id, actor_id, available_delta, locked_delta, float_delta, notional_delta, causation_id, kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?)", crypto.randomUUID(), wager.season_id, wager.owner_id, actorId, available.toString(), locked.toString(), float.toString(), causation, kind, iso());
+  sql.exec("INSERT INTO ledger_entry (id, season_id, member_id, actor_id, available_delta, locked_delta, float_delta, notional_delta, causation_id, kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?)", crypto.randomUUID(), wager.season_id, wager.owner_id, actorId, available.toString(), locked.toString(), float.toString(), causation, kind, at);
 }
-function applyAdministrativeCorrection(sql: Sql, wager: Row, actorId: string, reason: string, commandId: string, outcome: "win" | "loss" | "refund", profit: bigint, odds: number | null, resultVersion: string, replacement: string, grades?: readonly LegGrade[], results?: readonly FinalResultVersion[]): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
+function applyAdministrativeCorrection(sql: Sql, wager: Row, actorId: string, reason: string, commandId: string, outcome: "win" | "loss" | "refund", profit: bigint, odds: number | null, resultVersion: string, replacement: string, at: string, grades?: readonly LegGrade[], results?: readonly FinalResultVersion[]): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
   const prior = currentSettlement(sql, wager.id);
   const source = prior ? String(prior.source_result_json) : JSON.stringify({ status: "open", wagerId: wager.id });
-  if (prior) reversePrior(sql, wager, prior, actorId, reason);
+  if (prior) reversePrior(sql, wager, prior, at, actorId, reason);
   const risk = parseIntegerText(String(wager.risk_micros));
-  apply(sql, wager, outcome, risk, profit, outcome === "win" ? odds : null, resultVersion, replacement, prior ? String(prior.id) : null, actorId, reason);
+  apply(sql, wager, outcome, risk, profit, outcome === "win" ? odds : null, resultVersion, replacement, prior ? String(prior.id) : null, at, actorId, reason);
   if (grades) {
     const legs = [...sql.exec("SELECT id, event_id, league FROM wager_leg WHERE wager_id = ? ORDER BY id", wager.id)];
     if (results) updateObservedLegs(sql, legs, grades, new Map(results.map((result) => [resultKey(result.eventId, result.league), result])), false);
     else for (let index = 0; index < legs.length; index++) sql.exec("UPDATE wager_leg SET grade = ? WHERE id = ?", grades[index], legs[index].id);
   }
-  sql.exec("INSERT INTO wager_correction (id, wager_id, actor_id, reason, source_result_json, replacement_result_json, command_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), wager.id, actorId, reason, source, replacement, commandId, iso());
-  return closeEligibleSeasons(sql);
+  sql.exec("INSERT INTO wager_correction (id, wager_id, actor_id, reason, source_result_json, replacement_result_json, command_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), wager.id, actorId, reason, source, replacement, commandId, at);
+  return closeEligibleSeasons(sql, at);
 }
 
 /** Regrade from public corrected event evidence and immutable server-side wager terms. */
-export function correctWager(sql: Sql, wager: Row, actorId: string, reason: string, commandId: string, correctedResults: readonly CorrectedEventResult[]): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
+export function correctWager(sql: Sql, wager: Row, actorId: string, reason: string, commandId: string, correctedResults: readonly CorrectedEventResult[], at = new Date().toISOString()): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
   const legs = [...sql.exec("SELECT * FROM wager_leg WHERE wager_id = ? ORDER BY id", wager.id)];
   const byEvent = new Map(correctedResults.map((result) => [resultKey(result.eventId, result.league), result]));
   const wagerEvidence = new Set(legs.map((leg) => resultKey(String(leg.event_id), String(leg.league))));
@@ -197,22 +198,22 @@ export function correctWager(sql: Sql, wager: Row, actorId: string, reason: stri
   if (!graded) throw new Error("CORRECTION_RESULT_INVALID");
   const resultVersion = `commissioner:${commandId}:${JSON.stringify(ordered.map((result) => [result.eventId, result.correctionVersion]))}`;
   const replacement = JSON.stringify({ source: "commissioner_correction", commandId, correctedResults: ordered, derived: { outcome: graded.outcome, odds: graded.odds } });
-  return applyAdministrativeCorrection(sql, wager, actorId, reason, commandId, graded.outcome, graded.profit, graded.odds, resultVersion, replacement, graded.grades, ordered);
+  return applyAdministrativeCorrection(sql, wager, actorId, reason, commandId, graded.outcome, graded.profit, graded.odds, resultVersion, replacement, at, graded.grades, ordered);
 }
 
 /** A commissioner void is an administrative refund, not a synthetic event regrade. */
-export function voidWager(sql: Sql, wager: Row, actorId: string, reason: string, commandId: string): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
+export function voidWager(sql: Sql, wager: Row, actorId: string, reason: string, commandId: string, at = new Date().toISOString()): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
   const replacement = JSON.stringify({ source: "commissioner_void", commandId, outcome: "refund" });
-  return applyAdministrativeCorrection(sql, wager, actorId, reason, commandId, "refund", 0n, null, `commissioner-void:${commandId}`, replacement);
+  return applyAdministrativeCorrection(sql, wager, actorId, reason, commandId, "refund", 0n, null, `commissioner-void:${commandId}`, replacement, at);
 }
 
-function closeEligibleSeasons(sql: Sql, observedResults: readonly FinalResultVersion[] = [], observedAt: ReadonlyMap<string, string> = new Map()): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
+function closeEligibleSeasons(sql: Sql, at: string, observedResults: readonly FinalResultVersion[] = [], observedAt: ReadonlyMap<string, string> = new Map()): Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> {
   const closed: Array<{ id: string; reason: "float_exhausted" | "super_bowl_final" }> = [];
   const current = new Map(observedResults.map((result) => [resultKey(result.eventId, result.league), result]));
   for (const season of sql.exec("SELECT id, float_micros FROM season WHERE state = 'active'")) {
     const exhaustedByLoss = first(sql, "SELECT 1 FROM ledger_entry WHERE season_id = ? AND kind = 'settlement' AND float_delta LIKE '-%' LIMIT 1", season.id);
     const unresolved = first(sql, "SELECT 1 FROM wager w WHERE w.season_id = ? AND (w.status = 'open' OR (w.type IN ('teaser','parlay') AND EXISTS (SELECT 1 FROM wager_leg l WHERE l.wager_id = w.id AND l.grade IS NULL))) LIMIT 1", season.id);
-    if (String(season.float_micros) === "0" && exhaustedByLoss && !unresolved) { sql.exec("UPDATE season SET state = 'closed', close_reason = 'float_exhausted', closed_at = ? WHERE id = ?", iso(), season.id); sql.exec("UPDATE pool SET active_season_id = NULL WHERE active_season_id = ?", season.id); closed.push({ id: String(season.id), reason: "float_exhausted" }); continue; }
+    if (String(season.float_micros) === "0" && exhaustedByLoss && !unresolved) { sql.exec("UPDATE season SET state = 'closed', close_reason = 'float_exhausted', closed_at = ? WHERE id = ?", at, season.id); sql.exec("UPDATE pool SET active_season_id = NULL WHERE active_season_id = ?", season.id); closed.push({ id: String(season.id), reason: "float_exhausted" }); continue; }
     const superBowl = first(sql, "SELECT sb.event_id FROM season_super_bowl sb WHERE sb.season_id = ? AND sb.confirmed_at IS NOT NULL", season.id);
     let finalSuperBowl = superBowl ? current.get(resultKey(String(superBowl.event_id), "nfl")) : undefined;
     let causalObservedAt = observedAt;
@@ -227,8 +228,8 @@ function closeEligibleSeasons(sql: Sql, observedResults: readonly FinalResultVer
       }
     }
     if (finalSuperBowl?.status === "final" && !unresolved) {
-      appendProviderResults(sql, String(season.id), [finalSuperBowl], causalObservedAt);
-      sql.exec("UPDATE season SET state = 'closed', close_reason = 'super_bowl_final', closed_at = ? WHERE id = ?", iso(), season.id); sql.exec("UPDATE pool SET active_season_id = NULL WHERE active_season_id = ?", season.id); closed.push({ id: String(season.id), reason: "super_bowl_final" });
+      appendProviderResults(sql, String(season.id), [finalSuperBowl], causalObservedAt, at);
+      sql.exec("UPDATE season SET state = 'closed', close_reason = 'super_bowl_final', closed_at = ? WHERE id = ?", at, season.id); sql.exec("UPDATE pool SET active_season_id = NULL WHERE active_season_id = ?", season.id); closed.push({ id: String(season.id), reason: "super_bowl_final" });
     }
   }
   return closed;

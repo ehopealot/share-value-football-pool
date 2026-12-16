@@ -75,7 +75,25 @@ export const test = base.extend<{ worker: LocalWorker }, { build: void }>({
 type RunNflSeasonWorker = (use: (worker: Pick<LocalWorker, "baseURL">) => Promise<void>) => Promise<void>;
 export const nflSeasonTest = test.extend<{ runNflSeasonWorker: RunNflSeasonWorker }>({
   runNflSeasonWorker: async ({ build: _build }, use) => {
-    await use(run => runLocalWorkerOwner(run, { nflSeasonReplay: true }));
+    // A timed-out Playwright test can abandon its callback while a fetch is pending.
+    // Release the owner independently and await process/persistence cleanup in teardown.
+    let release!: () => void;
+    const teardown = new Promise<void>(resolve => { release = resolve; });
+    let active: Promise<void> | undefined;
+    let closing = false;
+    try {
+      await use(async run => {
+        if (active || closing) throw new Error("NFL replay owners must run sequentially");
+        active = runLocalWorkerOwner(async worker => {
+          if (!closing) await Promise.race([run(worker), teardown]);
+        }, { nflSeasonReplay: true });
+        try { await active; } finally { active = undefined; }
+      });
+    } finally {
+      closing = true;
+      release();
+      await active;
+    }
   }
 });
 export { expect };

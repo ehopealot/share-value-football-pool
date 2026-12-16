@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { verifyFixtures } from "./nfl-season-fixture-manifest";
 import type { JSONReport, JSONReportSpec, JSONReportSuite } from "@playwright/test/reporter";
 
 // Paths are relative to Playwright's testDir; the default Chromium project is unnamed.
@@ -43,10 +44,14 @@ function verify(report: JSONReport) {
 }
 
 try {
-  const path = process.argv[2];
-  if (!path) throw new Error("usage: verify-nfl-season-replay.ts <Playwright JSON report>");
+  const [path, fixtures] = process.argv.slice(2);
+  if (!path) throw new Error("usage: verify-nfl-season-replay.ts <Playwright JSON report> <Vitest JSON report>");
   const report = JSON.parse(readFileSync(path, "utf8")) as JSONReport;
   if (!verify(report)) process.exitCode = 1;
+  else {
+    if (!fixtures) throw new Error("Missing Vitest fixture report");
+    verifyFixtures(JSON.parse(readFileSync(fixtures, "utf8")));
+  }
 } catch (error) {
   console.error(`Could not verify Playwright report: ${error}`);
   process.exitCode = 1;
