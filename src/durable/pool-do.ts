@@ -10,7 +10,7 @@ import { assertBettingOpen, nextWeekStart, weekStartOf } from "../domain/betting
 import { placeWager, SideBetLimitError } from "./wager-commands";
 import { runSettlementAlarm } from "./alarm";
 import { correctWager, voidWager } from "./settlement";
-import { enqueueOutbox, drainOutbox, nextOutboxAttempt, type PoolOutboxMessage } from "./outbox";
+import { enqueueOutbox, drainOutbox, nextOutboxAttempt, type OutboxSender, type PoolOutboxMessage } from "./outbox";
 import { shapeActivityWagers, shapeWagers } from "./views";
 import { infrastructureAuditExport, memberAuditExport } from "../services/audit-export";
 import { SHARE_POOL_RULESET_ID } from "../domain/teaser-table";
@@ -30,7 +30,6 @@ const outboxDrainGraceMs = typeof configuredDrainGraceMs === "number" && Number.
 
 type Row = Record<string, SqlStorageValue>;
 const first = (sql: SqlStorage, query: string, ...params: SqlStorageValue[]): Row | undefined => [...sql.exec<Row>(query, ...params)][0];
-const now = () => new Date().toISOString();
 const actorId = (command: PoolCommand) => command.type === "InitializePool" ? command.creatorId : command.actorId;
 const isReadCommand = (command: PoolCommand) => command.type === "ReadPoolGate" || command.type === "ReadPoolView" || command.type === "ReadMessageBoard" || command.type === "ReadStandings" || command.type === "ReadActivity" || command.type === "ReadSeasonHistory" || command.type === "ReadWagers" || command.type === "ReadMyWagers" || command.type === "ReadAuditExport" || command.type === "ProbePlacementReplay" || command.type === "ReplayWagerQuote";
 const isQuoteCommand = (command: PoolCommand) => command.type === "QuoteShareOrder" || command.type === "QuoteStraightWager" || command.type === "QuoteTeaserWager" || command.type === "QuoteParlayWager";
@@ -94,7 +93,7 @@ export class PoolDO {
     if (pathname === "/internal/ops/inspection") {
       if (request.method !== "GET" || !this.env.OPS_SERVICE_TOKEN?.trim() || request.headers.get("x-ops-service-token") !== this.env.OPS_SERVICE_TOKEN) return new Response("Not found", { status: 404 });
       const inspection = schedulingInspection(this.state.storage.sql);
-      const alarm = await this.state.storage.getAlarm();
+      const alarm = await this.scheduledAlarm();
       return Response.json({
         initialized: inspection.initialized,
         status: inspection.initialized && !inspection.corrupt ? "observed" : "unknown",
@@ -145,7 +144,7 @@ export class PoolDO {
       if (!parsed.success) throw new Error("INVALID_COMMAND");
       const result = await this.state.storage.transaction(async () => this.execute(parsed.data));
       // Defer post-commit outbox draining very briefly so a request cannot race its own alarm; settlement then replaces this with the earliest lifecycle deadline.
-      if (shouldEnqueueOutbox(parsed.data)) await this.state.storage.setAlarm(Date.now() + outboxDrainGraceMs);
+      if (shouldEnqueueOutbox(parsed.data)) await this.scheduleAlarm(this.contestTime().getTime() + outboxDrainGraceMs);
       return Response.json(result);
     } catch (error) {
       if (error instanceof SideBetLimitError) return Response.json({ code: error.message, ...error.details }, { status: 400 });
@@ -177,17 +176,17 @@ export class PoolDO {
     if (command.type === "InitializePool") result = this.initialize(sql, command);
     else result = this.authorized(sql, command);
     if (shouldEnqueueOutbox(command) && "commandVersion" in result) {
-      enqueueOutbox(sql, this.commandOutboxEvent(sql, command, result.commandVersion));
+      enqueueOutbox(sql, this.commandOutboxEvent(sql, command, result.commandVersion), this.contestTime());
       if (command.type === "CloseSeason") {
         sql.exec("UPDATE season SET command_version = ? WHERE id = ?", result.commandVersion, command.seasonId);
-        enqueueOutbox(sql, { eventId: crypto.randomUUID(), eventType: "SeasonClosed", version: result.commandVersion, payload: { poolId: String(first(sql, "SELECT id FROM pool LIMIT 1")!.id), seasonId: command.seasonId, closeReason: "commissioner_closed" } });
+        enqueueOutbox(sql, { eventId: crypto.randomUUID(), eventType: "SeasonClosed", version: result.commandVersion, payload: { poolId: String(first(sql, "SELECT id FROM pool LIMIT 1")!.id), seasonId: command.seasonId, closeReason: "commissioner_closed" } }, this.contestTime());
       }
     }
     if (!isRead) sql.exec(
       "INSERT INTO processed_command (id, type, actor_id, request_json, response_json, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-      command.commandId, command.type, actorId(command), requestFingerprint(command, commandAuthenticatorKey), canonical(result), new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+      command.commandId, command.type, actorId(command), requestFingerprint(command, commandAuthenticatorKey), canonical(result), new Date(this.contestTime().getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
     );
-    sql.exec("DELETE FROM processed_command WHERE expires_at < ?", now());
+    sql.exec("DELETE FROM processed_command WHERE expires_at < ?", this.contestTime().toISOString());
     return result;
   }
 
@@ -237,7 +236,7 @@ export class PoolDO {
       "INSERT INTO pool (id, slug, name, commissioner_id, password_hash, password_version, signups_open, command_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       command.poolId, command.slug, command.poolName, command.creatorId, hashPoolPassword(command.password), 1, 1, version
     );
-    sql.exec("INSERT INTO member (user_id, display_name, role, status, joined_at) VALUES (?, ?, 'commissioner', 'active', ?)", command.creatorId, command.creatorName, now());
+    sql.exec("INSERT INTO member (user_id, display_name, role, status, joined_at) VALUES (?, ?, 'commissioner', 'active', ?)", command.creatorId, command.creatorName, this.contestTime().toISOString());
     return { commandVersion: version, status: "ready" };
   }
 
@@ -250,7 +249,7 @@ export class PoolDO {
     if (command.type === "JoinPool") {
       if (!pool.signups_open || !verifyPoolPassword(command.password, String(pool.password_hash))) throw new Error("JOIN_DENIED");
       if (!member) {
-        sql.exec("INSERT INTO member (user_id, display_name, role, status, joined_at) VALUES (?, ?, 'member', 'active', ?)", command.actorId, command.displayName, now());
+        sql.exec("INSERT INTO member (user_id, display_name, role, status, joined_at) VALUES (?, ?, 'member', 'active', ?)", command.actorId, command.displayName, this.contestTime().toISOString());
         for (const season of sql.exec<Row>("SELECT id FROM season WHERE state IN ('draft', 'active')")) {
           sql.exec("INSERT INTO share_account (season_id, member_id, available_micros, locked_micros, row_version) VALUES (?, ?, '0', '0', '0')", season.id, command.actorId);
         }
@@ -317,7 +316,7 @@ export class PoolDO {
         return JSON.parse(String(existing.snapshot_json)) as PoolCommandResult;
       }
       // Stored quote replays above remain readable; only new betting is closed.
-      assertBettingOpen(new Date());
+      assertBettingOpen(this.contestTime());
       const commandVersion = String(pool.command_version);
       if (command.type === "QuoteTeaserWager") {
         try {
@@ -330,13 +329,13 @@ export class PoolDO {
       const { wagerId: quotedWagerId, actorId: _actor, fingerprint: _fingerprint, ...snapshot } = command.projection;
       if (snapshot.ownerMemberId !== command.actorId || snapshot.commandVersion !== commandVersion) throw new Error("ORDER_QUOTE_STALE");
       const terms = placementTerms({ wagerId: quotedWagerId, ...snapshot });
-      sql.exec("INSERT INTO wager_quote (actor_id, quote_key, fingerprint, wager_id, kind, terms_json, command_version, snapshot_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", command.actorId, command.commandId, command.identity.fingerprint, quotedWagerId, kind, canonical(terms), commandVersion, canonical(snapshot), now());
+      sql.exec("INSERT INTO wager_quote (actor_id, quote_key, fingerprint, wager_id, kind, terms_json, command_version, snapshot_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", command.actorId, command.commandId, command.identity.fingerprint, quotedWagerId, kind, canonical(terms), commandVersion, canonical(snapshot), this.contestTime().toISOString());
       return snapshot;
     }
     if (command.type === "PlaceStraightWager" || command.type === "PlaceTeaserWager" || command.type === "PlaceParlayWager") {
       assertStoredPlacementQuote(sql, command);
       // Exact immutable terms can be atomically rebased onto current pool state; placeWager rechecks every mutable constraint.
-      const result = placeWager(sql, command);
+      const result = placeWager(sql, command, { now: () => this.contestTime() });
       return { ...result, commandVersion: this.bumpVersion(sql) };
     }
     if (command.type === "UpdateMemberNickname") {
@@ -353,14 +352,14 @@ export class PoolDO {
       if (command.memberId === String(pool.commissioner_id)) return { commandVersion: String(pool.command_version), transferred: false };
       sql.exec("UPDATE member SET role = CASE WHEN user_id = ? THEN 'commissioner' ELSE 'member' END", command.memberId);
       sql.exec("UPDATE pool SET commissioner_id = ?", command.memberId);
-      sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, 'transfer_commissioner', ?, ?, ?, ?)", crypto.randomUUID(), command.actorId, command.memberId, command.reason, command.commandId, now());
+      sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, 'transfer_commissioner', ?, ?, ?, ?)", crypto.randomUUID(), command.actorId, command.memberId, command.reason, command.commandId, this.contestTime().toISOString());
       return { commandVersion: this.bumpVersion(sql), transferred: true };
     }
     if (command.type === "CreateSeasonAnnotation") {
       const season = first(sql, "SELECT state FROM season WHERE id = ?", command.seasonId);
       if (!season) throw new Error("SEASON_NOT_FOUND");
       if (season.state !== "closed") throw new Error("SEASON_NOT_CLOSED");
-      sql.exec("INSERT INTO season_annotation (id, season_id, actor_id, text, created_at) VALUES (?, ?, ?, ?, ?)", crypto.randomUUID(), command.seasonId, command.actorId, command.text, now());
+      sql.exec("INSERT INTO season_annotation (id, season_id, actor_id, text, created_at) VALUES (?, ?, ?, ?, ?)", crypto.randomUUID(), command.seasonId, command.actorId, command.text, this.contestTime().toISOString());
       return { commandVersion: this.bumpVersion(sql) };
     }
     if (command.type === "VoidWager" || command.type === "RegradeWager") {
@@ -372,13 +371,13 @@ export class PoolDO {
         if (futureLeg) throw new Error("WAGER_NOT_STARTED");
       }
       const closed = command.type === "VoidWager"
-        ? voidWager(sql, wager, command.actorId, command.reason, command.commandId)
-        : correctWager(sql, wager, command.actorId, command.reason, command.commandId, command.correctedResults);
-      sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), command.actorId, command.type === "VoidWager" ? "void_wager" : "regrade_wager", command.wagerId, command.reason, command.commandId, now());
+        ? voidWager(sql, wager, command.actorId, command.reason, command.commandId, this.contestTime().toISOString())
+        : correctWager(sql, wager, command.actorId, command.reason, command.commandId, command.correctedResults, this.contestTime().toISOString());
+      sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), command.actorId, command.type === "VoidWager" ? "void_wager" : "regrade_wager", command.wagerId, command.reason, command.commandId, this.contestTime().toISOString());
       const commandVersion = this.bumpVersion(sql);
       for (const season of closed) {
         sql.exec("UPDATE season SET command_version = ? WHERE id = ?", commandVersion, season.id);
-        enqueueOutbox(sql, { eventId: crypto.randomUUID(), eventType: "SeasonClosed", version: commandVersion, payload: { poolId: String(first(sql, "SELECT id FROM pool LIMIT 1")!.id), seasonId: season.id, closeReason: season.reason } });
+        enqueueOutbox(sql, { eventId: crypto.randomUUID(), eventType: "SeasonClosed", version: commandVersion, payload: { poolId: String(first(sql, "SELECT id FROM pool LIMIT 1")!.id), seasonId: season.id, closeReason: season.reason } }, this.contestTime());
       }
       return { commandVersion };
     }
@@ -387,7 +386,7 @@ export class PoolDO {
       const canonicalSuperBowl = first(sql, "SELECT season.state, season_super_bowl.event_id, season_super_bowl.event_starts_at FROM season LEFT JOIN season_super_bowl ON season_super_bowl.season_id = season.id WHERE season.id = ?", command.seasonId);
       if (!canonicalSuperBowl || canonicalSuperBowl.state !== "active") throw new Error("SEASON_NOT_ACTIVE");
       if (canonicalSuperBowl.event_id === null || String(canonicalSuperBowl.event_id) !== command.eventId) throw new Error("SUPER_BOWL_NOT_CANONICAL");
-      const confirmedAt = now();
+      const confirmedAt = this.contestTime().toISOString();
       sql.exec("UPDATE season_super_bowl SET confirmed_at = COALESCE(confirmed_at, ?) WHERE season_id = ?", confirmedAt, command.seasonId);
       // Confirmation, not a wager leg, arms bounded provider reconciliation for this season-level event.
       sql.exec("INSERT OR IGNORE INTO event_reconciliation (event_id, event_starts_at, phase, attempts, error_attempts, next_attempt_at) VALUES (?, ?, 'open', 0, 0, ?)", command.eventId, canonicalSuperBowl.event_starts_at ?? confirmedAt, confirmedAt);
@@ -405,7 +404,7 @@ export class PoolDO {
       if (command.defaultOrder) {
         if (parseIntegerText(command.defaultOrder.amountMicros) <= 0n) throw new Error("INVALID_DEFAULT_ORDER");
       }
-      sql.exec("INSERT INTO season (id, label, ruleset_version, state, created_at, float_micros, notional_micros, default_mode, default_amount_micros, command_version) VALUES (?, ?, ?, 'draft', ?, '0', '0', ?, ?, ?)", command.seasonId, command.label, SHARE_POOL_RULESET_ID, now(), command.defaultOrder?.mode ?? null, command.defaultOrder?.amountMicros ?? null, String(pool.command_version));
+      sql.exec("INSERT INTO season (id, label, ruleset_version, state, created_at, float_micros, notional_micros, default_mode, default_amount_micros, command_version) VALUES (?, ?, ?, 'draft', ?, '0', '0', ?, ?, ?)", command.seasonId, command.label, SHARE_POOL_RULESET_ID, this.contestTime().toISOString(), command.defaultOrder?.mode ?? null, command.defaultOrder?.amountMicros ?? null, String(pool.command_version));
       for (const persistentMember of sql.exec<Row>("SELECT user_id FROM member")) {
         sql.exec("INSERT INTO share_account (season_id, member_id, available_micros, locked_micros, row_version) VALUES (?, ?, '0', '0', '0')", command.seasonId, persistentMember.user_id);
       }
@@ -416,7 +415,7 @@ export class PoolDO {
     if (command.type === "OpenSeason") {
       const season = first(sql, "SELECT state FROM season WHERE id = ?", command.seasonId);
       if (!season || season.state !== "draft") throw new Error("SEASON_NOT_DRAFT");
-      const openedAt = now();
+      const openedAt = this.contestTime().toISOString();
       sql.exec("UPDATE season SET state = 'active', opened_at = ? WHERE id = ?", openedAt, command.seasonId);
       sql.exec("UPDATE pool SET active_season_id = ?", command.seasonId);
       sql.exec("INSERT OR IGNORE INTO season_super_bowl_reconciliation (season_id, attempts, error_attempts, next_attempt_at) VALUES (?, 0, 0, ?)", command.seasonId, openedAt);
@@ -425,7 +424,7 @@ export class PoolDO {
     if (command.type === "CloseSeason") {
       const season = first(sql, "SELECT state FROM season WHERE id = ?", command.seasonId);
       if (!season || season.state !== "active") throw new Error("SEASON_NOT_ACTIVE");
-      sql.exec("UPDATE season SET state = 'closed', closed_at = ?, close_reason = ? WHERE id = ?", now(), command.reason, command.seasonId);
+      sql.exec("UPDATE season SET state = 'closed', closed_at = ?, close_reason = ? WHERE id = ?", this.contestTime().toISOString(), command.reason, command.seasonId);
       sql.exec("UPDATE pool SET active_season_id = NULL WHERE active_season_id = ?", command.seasonId);
       return { commandVersion: this.bumpVersion(sql) };
     }
@@ -435,12 +434,12 @@ export class PoolDO {
     }
     if (command.type === "ExecuteShareOrder") {
       this.requireActiveMember(sql, command.memberId);
-      const result = executeShareOrder(sql, command);
+      const result = executeShareOrder(sql, command, this.contestTime().toISOString());
       return { ...result, commandVersion: this.bumpVersion(sql) };
     }
     if (command.type === "ReverseShareOrder") {
-      const result = reverseShareOrder(sql, command);
-      sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, 'reverse_share_order', ?, ?, ?, ?)", crypto.randomUUID(), command.actorId, command.orderId, command.reason, command.commandId, now());
+      const result = reverseShareOrder(sql, command, this.contestTime().toISOString());
+      sql.exec("INSERT INTO administration_audit (id, actor_id, action, subject_id, reason, command_id, created_at) VALUES (?, ?, 'reverse_share_order', ?, ?, ?, ?)", crypto.randomUUID(), command.actorId, command.orderId, command.reason, command.commandId, this.contestTime().toISOString());
       return { ...result, commandVersion: this.bumpVersion(sql) };
     }
     if (command.type === "SuspendMember" || command.type === "RestoreMember") {
@@ -500,8 +499,13 @@ export class PoolDO {
     if (member.status !== "active") throw new Error("SUSPENDED");
   }
 
-  /** The authoritative clock for human privacy boundaries; production always uses real time. */
-  protected authoritativeTime(): Date { return new Date(); }
+  /** Contest operations use system time unless the isolated local DO supplies a replay clock. */
+  protected contestTime(): Date { return new Date(); }
+  protected authoritativeTime(): Date { return this.contestTime(); }
+
+  protected scheduleAlarm(deadline: number): Promise<void> { return this.state.storage.setAlarm(deadline); }
+  protected scheduledAlarm(): Promise<number | null> { return this.state.storage.getAlarm(); }
+  protected outboxQueue(): OutboxSender | undefined { return this.env.POOL_EVENTS; }
 
   private bumpVersion(sql: SqlStorage): string {
     const pool = first(sql, "SELECT command_version FROM pool LIMIT 1")!;
@@ -511,25 +515,27 @@ export class PoolDO {
     return version;
   }
 
-  protected async alarm(currentTime: number | AlarmInvocationInfo = Date.now()): Promise<void> {
+  protected async alarm(currentTime: number | AlarmInvocationInfo = this.contestTime().getTime()): Promise<void> {
     const reportFailure = () => {
       try {
         const poolId = first(this.state.storage.sql, "SELECT id FROM pool LIMIT 1")?.id ?? this.state.id.toString();
         scheduleOperationalAlert(this.state, this.operationalAlerts, { kind: "settlement", scope: String(poolId) });
       } catch { /* reporting cannot replace the original failure */ }
     };
+    const clock = { now: () => this.contestTime() };
     let settlementDeadline: number | null;
-    try { settlementDeadline = this.env.DB ? await runSettlementAlarm(this.state, this.env.DB, undefined, currentTime, reportFailure) : null; }
+    try { settlementDeadline = this.env.DB ? await runSettlementAlarm(this.state, this.env.DB, undefined, currentTime, reportFailure, clock) : null; }
     catch (error) { reportFailure(); throw error; }
-    await drainOutbox(this.state, this.env.POOL_EVENTS, new Date(), this.env.DB);
-    const outboxDeadline = this.env.POOL_EVENTS ? nextOutboxAttempt(this.state) : null;
+    const queue = this.outboxQueue();
+    await drainOutbox(this.state, queue, clock.now(), this.env.DB, clock);
+    const outboxDeadline = queue ? nextOutboxAttempt(this.state) : null;
     const deadlines = [settlementDeadline, outboxDeadline].filter((deadline): deadline is number => deadline !== null && Number.isFinite(deadline));
     // Queue retries are never allowed to replace or delay result coverage.
-    if (deadlines.length) await this.state.storage.setAlarm(Math.min(...deadlines));
+    if (deadlines.length) await this.scheduleAlarm(Math.min(...deadlines));
   }
 
   /** Deliberately minimal service-only snapshot for repairable D1 directory projections. */
-  private projectionSnapshot(sql: SqlStorage) {
+  protected projectionSnapshot(sql: SqlStorage) {
     const pool = first(sql, "SELECT id, name, command_version FROM pool LIMIT 1");
     if (!pool) throw new Error("POOL_NOT_INITIALIZED");
     return {

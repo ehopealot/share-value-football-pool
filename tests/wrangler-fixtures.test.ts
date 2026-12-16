@@ -10,15 +10,16 @@ const sharedFixtureConfiguration = (configuration: Record<string, any>) => {
   delete normalized.define;
   delete normalized.triggers;
   if (normalized.queues) delete normalized.queues.consumers;
+  normalized.durable_objects.bindings = normalized.durable_objects.bindings.filter((binding: { name: string }) => binding.name !== "REPLAY_POOL_DO");
+  for (const migration of normalized.migrations) migration.new_sqlite_classes = migration.new_sqlite_classes.filter((name: string) => name !== "ReplayPoolDO");
   return normalized;
 };
 
 /**
  * The vitest Worker fixture intentionally diverges from the e2e/production-shaped
- * fixture (tests/fixtures/wrangler.test.jsonc) in exactly four ways: a slim main,
- * the two test-only compile-time defines, and no queue consumers or cron
- * triggers. Everything the PoolDO runtime depends on must stay identical, or
- * worker tests would exercise a different runtime than production.
+ * fixture (tests/fixtures/wrangler.test.jsonc) in its slim main, test-only
+ * compile-time defines, lack of queue consumers and cron triggers, and extra
+ * replay DO identity. The default PoolDO binding and runtime remain the same.
  */
 describe("wrangler fixture parity", () => {
   const e2e = read("tests/fixtures/wrangler.test.jsonc");
@@ -37,5 +38,9 @@ describe("wrangler fixture parity", () => {
     expect(e2e.queues?.consumers).toEqual([{ queue: "office-pool-reborn-test-events", max_batch_size: 10, max_batch_timeout: 5 }]);
     expect(vitest.triggers).toBeUndefined();
     expect(e2e.triggers).toEqual({ crons: ["*/2 * * * *"] });
+    expect(vitest.durable_objects.bindings.filter((binding: { name: string }) => binding.name === "REPLAY_POOL_DO")).toEqual([{ name: "REPLAY_POOL_DO", class_name: "ReplayPoolDO" }]);
+    expect(vitest.migrations.filter((migration: { new_sqlite_classes: string[] }) => migration.new_sqlite_classes.includes("ReplayPoolDO"))).toEqual([{ tag: "v1", new_sqlite_classes: ["PoolDO", "ReplayPoolDO"] }]);
+    expect(e2e.durable_objects.bindings).toEqual([{ name: "POOL_DO", class_name: "PoolDO" }]);
+    expect(e2e.migrations).toEqual([{ tag: "v1", new_sqlite_classes: ["PoolDO"] }]);
   });
 });

@@ -2,9 +2,11 @@ import type { Hono } from "hono";
 import type { AppDependencies } from "./app";
 import { isLoopbackHostname } from "../security/turnstile";
 import { installLocalTestControls, LocalResponseBarrier, localFixtureControls } from "./test-controls";
+import { installNflSeasonReplayControls } from "./nfl-season-replay";
 
 export type LocalAppDependencies = Pick<AppDependencies, "db" | "pools"> & {
   projectionServiceToken?: string;
+  nflSeasonReplay?: boolean;
   localMailbox: () => Promise<{ messages: Array<{ kind: "verification" | "password-reset"; to: string; token: string }> }>;
   resetLocalAuthLimiter: () => void;
 };
@@ -18,6 +20,10 @@ export function installLocalAppControls(app: Hono, dependencies: LocalAppDepende
     if (!isLoopbackHostname(host)) return c.json({ code: "NOT_FOUND" }, 404);
     await next();
   });
+  if (dependencies.nflSeasonReplay) {
+    installNflSeasonReplayControls(app, dependencies.db, dependencies.pools);
+    return responseBarrier;
+  }
   const controls = localFixtureControls(dependencies.db, dependencies.pools, dependencies.projectionServiceToken);
   controls.mailbox = dependencies.localMailbox;
   controls.resetAuthLimiter = dependencies.resetLocalAuthLimiter;

@@ -287,6 +287,25 @@ describe("PoolDO wagers and settlement", () => {
     expect(await storage(slug, (state) => ({ wager: [...state.storage.sql.exec("SELECT status FROM wager WHERE id='manual-parlay'")][0], active: [...state.storage.sql.exec("SELECT actor_id,outcome FROM settlement WHERE wager_id='manual-parlay' AND outcome <> 'reversal' ORDER BY rowid DESC LIMIT 1")][0], settlements: [...state.storage.sql.exec("SELECT COUNT(*) AS count FROM settlement WHERE wager_id='manual-parlay'")][0] }))).toEqual({ wager: { status: "lost" }, active: { actor_id: "owner", outcome: "loss" }, settlements: { count: 1 } });
   }, 90_000);
 
+  it("uses contest time for automated settlement, reversal, ledger and closure", async () => {
+    const slug = await fundedPool();
+    await send(slug, { type: "PlaceParlayWager", commandId: "clock", actorId: "member", wagerId: "clock", seasonId: "s1", riskMicros: "3000000", acceptedOdds: 300, rulesetVersion: "PARLAY_2026_V1", legs: [parlayLeg("clock-a"), parlayLeg("clock-b")] });
+    const first = "2032-10-08T22:00:00.000Z";
+    const correction = "2032-10-09T02:00:00.000Z";
+    const times = await storage(slug, (state) => {
+      const sql = state.storage.sql;
+      settleWagers(sql, [final("clock-a", "v1", 24, 17), final("clock-b", "v1", 24, 17)], new Map(), { now: () => new Date(first) });
+      settleWagers(sql, [final("clock-a", "v2", 10, 17), final("clock-b", "v1", 24, 17)], new Map(), { now: () => new Date(correction) });
+      return {
+        settlements: [...sql.exec("SELECT created_at FROM settlement ORDER BY rowid")].map(row => row.created_at),
+        ledger: [...sql.exec("SELECT created_at FROM ledger_entry WHERE kind LIKE 'settlement%' ORDER BY rowid")].map(row => row.created_at),
+        closed: [...sql.exec("SELECT closed_at FROM season")][0].closed_at,
+        observations: [...sql.exec("SELECT observed_at FROM season_provider_result ORDER BY append_order")].map(row => row.observed_at)
+      };
+    });
+    expect(times).toEqual({ settlements: [first, correction, correction], ledger: [first, correction, correction], closed: correction, observations: [first, first, correction] });
+  });
+
   it("defers zero-float closure until every early-lost ticket leg is graded", async () => {
     const slug = await fundedPool();
     await send(slug, { type: "PlaceParlayWager", commandId: "all-float-parlay", actorId: "member", wagerId: "all-float-parlay", seasonId: "s1", riskMicros: "3000000", acceptedOdds: 300, rulesetVersion: "PARLAY_2026_V1", legs: [parlayLeg("all-float-loss"), parlayLeg("all-float-pending")] });

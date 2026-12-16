@@ -1,3 +1,4 @@
+import { systemClock, type Clock } from "../platform/clock";
 import { D1ResultSource, type FinalResultVersion, type ResultSource } from "../odds/result-source";
 import { providerResultIdentity, settleWagers } from "./settlement";
 type Row = Record<string, SqlStorageValue>;
@@ -18,7 +19,7 @@ const normalPollDelay = (eventStartsAt: SqlStorageValue, now: number) => {
 };
 
 /** Reconciles due event lifecycles and retains terminal snapshots for multi-leg tickets. */
-export async function runSettlementAlarm(state: DurableObjectState, db: D1Database, source: ResultSource = new D1ResultSource(db), now: number | AlarmInvocationInfo = Date.now(), onFailure?: () => void): Promise<number | null> {
+export async function runSettlementAlarm(state: DurableObjectState, db: D1Database, source: ResultSource = new D1ResultSource(db), now: number | AlarmInvocationInfo = Date.now(), onFailure?: () => void, clock: Clock = systemClock): Promise<number | null> {
   // Cloudflare may invoke an alarm handler with implementation metadata; never let that turn a lifecycle alarm into an invalid timestamp.
   now = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
   const reportFailure = () => { try { onFailure?.(); } catch { /* alerting cannot affect settlement retries */ } };
@@ -57,7 +58,7 @@ export async function runSettlementAlarm(state: DurableObjectState, db: D1Databa
         const result = JSON.parse(String(row.result_json)) as FinalResultVersion;
         return [providerResultIdentity(result), String(row.observed_at)];
       }));
-      settleWagers(state.storage.sql, snapshots, observedAt);
+      settleWagers(state.storage.sql, snapshots, observedAt, clock);
       for (const lifecycle of due) {
         const result = byEvent.get(String(lifecycle.event_id));
         if (!terminal(result)) {

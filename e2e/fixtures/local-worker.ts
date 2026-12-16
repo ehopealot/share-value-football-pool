@@ -19,7 +19,7 @@ const run = (command: string, args: string[], environment: NodeJS.ProcessEnv = p
 export const stop = stopOwnedProcess;
 
 /** The Playwright fixture and opt-in owner harness intentionally share this lifecycle. */
-export async function runLocalWorkerOwner(use: (worker: LocalWorker) => Promise<void>) {
+export async function runLocalWorkerOwner(use: (worker: LocalWorker) => Promise<void>, options: { nflSeasonReplay?: boolean } = {}) {
   const persistence = await mkdtemp(join(tmpdir(), "share-value-pool-owned-e2e-"));
   const port = await availableLoopbackPort();
   const control = createOwnerControl();
@@ -35,7 +35,7 @@ export async function runLocalWorkerOwner(use: (worker: LocalWorker) => Promise<
   const signalCleanup = installOwnedSignalCleanup({ cleanup });
   try {
     await run(process.execPath, [resolveWrangler(), "d1", "migrations", "apply", "DB", "--local", "--persist-to", persistence, "--config", "wrangler.local.jsonc", "--env-file", "/dev/null"], e2eEnvironment);
-    child = spawn(process.execPath, [resolveWrangler(), "dev", "--local", "--env-file", "/dev/null", `--port=${port}`, "--persist-to", persistence, "--config", "wrangler.local.jsonc", "--var", "BETTER_AUTH_SECRET:local-e2e-auth-secret-with-32-characters", "--var", "POOL_COMMAND_AUTHENTICATOR_KEY:local-e2e-command-authenticator", "--var", "POOL_PROJECTION_SERVICE_TOKEN:local-e2e-projection-token"], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: e2eEnvironment });
+    child = spawn(process.execPath, [resolveWrangler(), "dev", "--local", "--env-file", "/dev/null", `--port=${port}`, "--persist-to", persistence, "--config", "wrangler.local.jsonc", "--var", "BETTER_AUTH_SECRET:local-e2e-auth-secret-with-32-characters", "--var", "POOL_COMMAND_AUTHENTICATOR_KEY:local-e2e-command-authenticator", "--var", "POOL_PROJECTION_SERVICE_TOKEN:local-e2e-projection-token", ...(options.nflSeasonReplay ? ["--var", "NFL_SEASON_REPLAY:1"] : [])], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: e2eEnvironment });
     const stdout = ringBuffer(child.stdout); const stderr = ringBuffer(child.stderr); const baseURL = `http://127.0.0.1:${port}`;
     if (!child.pid) throw new Error("local Worker did not provide a child PID before owner publication");
     const childState: { error?: Error; exit?: { code: number | null; signal: NodeJS.Signals | null } } = {};
@@ -58,7 +58,10 @@ export async function runLocalWorkerOwner(use: (worker: LocalWorker) => Promise<
       if (!ready) await delay(100);
     }
     if (!ready) throw new Error(`local Worker did not become ready; baseURL=${baseURL}; deadline=${new Date(deadline).toISOString()}; status=${status}\nstdout:\n${stdout()}\nstderr:\n${stderr()}`);
-    const seed = await fetch(`${baseURL}/__local-test/seed`, { method: "POST" }); if (!seed.ok) throw new Error("local Worker fixture seed failed");
+    if (!options.nflSeasonReplay) {
+      const seed = await fetch(`${baseURL}/__local-test/seed`, { method: "POST" });
+      if (!seed.ok) throw new Error("local Worker fixture seed failed");
+    }
     await control.ready({ pid: process.pid, pgid: child.pid!, persistence });
     if (control.enabled) await control.waitForCleanup();
     await use({ baseURL, mailbox: async () => (await (await fetch(`${baseURL}/__local-test/mailbox`)).json() as { messages: Array<{ kind: "verification" | "password-reset"; to: string; token: string }> }).messages, resetAuthLimiter: async () => { const response = await fetch(`${baseURL}/__local-test/reset-auth-limiter`, { method: "POST" }); if (!response.ok) throw new Error("local auth limiter reset failed"); }, triggerAlarm: async (poolSlug) => { const response = await fetch(`${baseURL}/__local-test/alarm`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ poolSlug, currentTime: new Date().toISOString() }) }); if (!response.ok) throw new Error("local projection alarm failed"); } });
@@ -68,6 +71,30 @@ export async function runLocalWorkerOwner(use: (worker: LocalWorker) => Promise<
 export const test = base.extend<{ worker: LocalWorker }, { build: void }>({
   build: [async ({}, use) => { const e2eEnvironment = localE2eClientBuildEnvironment(process.env); await run("npm", ["run", "build"], e2eEnvironment); await run("npm", ["run", "build:local", "--", "--env-file", "/dev/null"], e2eEnvironment); await use(); }, { scope: "worker" }],
   worker: async ({ build: _build }, use) => runLocalWorkerOwner(use),
+});
+type RunNflSeasonWorker = (use: (worker: Pick<LocalWorker, "baseURL">) => Promise<void>) => Promise<void>;
+export const nflSeasonTest = test.extend<{ runNflSeasonWorker: RunNflSeasonWorker }>({
+  runNflSeasonWorker: async ({ build: _build }, use) => {
+    // A timed-out Playwright test can abandon its callback while a fetch is pending.
+    // Release the owner independently and await process/persistence cleanup in teardown.
+    let release!: () => void;
+    const teardown = new Promise<void>(resolve => { release = resolve; });
+    let active: Promise<void> | undefined;
+    let closing = false;
+    try {
+      await use(async run => {
+        if (active || closing) throw new Error("NFL replay owners must run sequentially");
+        active = runLocalWorkerOwner(async worker => {
+          if (!closing) await Promise.race([run(worker), teardown]);
+        }, { nflSeasonReplay: true });
+        try { await active; } finally { active = undefined; }
+      });
+    } finally {
+      closing = true;
+      release();
+      await active;
+    }
+  }
 });
 export { expect };
 

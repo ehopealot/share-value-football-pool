@@ -7,9 +7,8 @@ const workflowPath = resolve(root, ".github/workflows/ci.yml");
 const packageManifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
 
 const workflowSource = () => readFileSync(workflowPath, "utf8");
-const jobSource = (workflow: string, job: string, nextJob?: string) => {
-  const end = nextJob ? `(?=\\n  ${nextJob}:)` : "$";
-  const match = workflow.match(new RegExp(`\\n  ${job}:\\n([\\s\\S]*?)${end}`));
+const jobSource = (workflow: string, job: string) => {
+  const match = workflow.match(new RegExp(`\\n  ${job}:\\n([\\s\\S]*?)(?=\\n  [\\w-]+:\\n|$)`));
   expect(match, `${job} job must exist`).not.toBeNull();
   return match![1];
 };
@@ -33,7 +32,7 @@ describe("GitHub Actions CI and production deployment", () => {
   });
   it("runs CI for pull requests and main pushes without deployment credentials", () => {
     const workflow = workflowSource();
-    const ci = jobSource(workflow, "ci", "e2e");
+    const ci = jobSource(workflow, "ci");
 
     expect(workflow).toMatch(/\non:\n  pull_request:\n  push:\n    branches: \[main\]/);
     expect(ci).toMatch(/runs-on:\s*ubuntu-24\.04/);
@@ -51,7 +50,7 @@ describe("GitHub Actions CI and production deployment", () => {
 
   it("runs the complete Playwright suite as an advisory pull-request check", () => {
     const workflow = workflowSource();
-    const e2e = jobSource(workflow, "e2e", "deploy");
+    const e2e = jobSource(workflow, "e2e");
     const deploy = jobSource(workflow, "deploy");
 
     expect(e2e).toMatch(/if:\s*github\.event_name == ['"]pull_request['"]/);
@@ -66,22 +65,44 @@ describe("GitHub Actions CI and production deployment", () => {
     expect(e2e).toMatch(/^\s*run:\s*npm run test:e2e\s*$/m);
     expect(packageManifest.scripts["test:e2e"]).toBe("playwright test");
     expect(e2e).not.toMatch(credentialReference);
-    expect(deploy).not.toContain("e2e");
+    expect(deploy).not.toMatch(/^    needs:.*\be2e\b/m);
+  });
+
+  it("runs only the NFL season replay as a blocking browser job and verifies the executed cases", () => {
+    const replay = jobSource(workflowSource(), "nfl-season-replay");
+
+    expect(replay).toMatch(/^    name: NFL season replay$/m);
+    expect(replay).not.toMatch(/^    if:|continue-on-error:/m);
+    expect(replay).toMatch(/^    permissions:\n      contents: read$/m);
+    expect(replay).toMatch(/persist-credentials:\s*false/);
+    expect(replay).not.toMatch(credentialReference);
+    expect(replay).toContain("npm ci");
+    expect(replay).toMatch(/PLAYWRIGHT_JSON_OUTPUT_FILE: test-results\/nfl-season-report\.json/);
+    expect(replay).toMatch(/^        run: npm run test:e2e:nfl-season -- --forbid-only --retries=0 --reporter=line,json --output=test-results\/nfl-season$/m);
+    expect(packageManifest.scripts["test:e2e:nfl-season"]).toBe("playwright test e2e/nfl-season.spec.ts");
+    expect(replay).toContain("vitest run tests/fixtures/nfl-season.test.ts --reporter=json --outputFile=test-results/nfl-fixtures.json");
+    expect(replay).toMatch(/- name: Verify required replay cases\n        if: \$\{\{ !cancelled\(\) \}\}\n        run: node --import tsx scripts\/verify-nfl-season-replay\.ts test-results\/nfl-season-report\.json test-results\/nfl-fixtures\.json/);
+    expect(replay).toMatch(/- name: Upload NFL season replay evidence\n        if: \$\{\{ !cancelled\(\) \}\}\n        uses: actions\/upload-artifact@[0-9a-f]{40}/);
+    expect(replay).toMatch(/path: \|\n            test-results\/nfl-season-report\.json\n            test-results\/nfl-season\//);
+    expect(readFileSync(resolve(root, "e2e/nfl-season.spec.ts"), "utf8")).toContain('trace: "retain-on-failure"');
   });
 
   it("removes the unrelated Chrome apt source before installing Playwright dependencies", () => {
-    const e2e = jobSource(workflowSource(), "e2e", "deploy");
+    const workflow = workflowSource();
     const remove = "sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources";
-    expect(e2e).toContain(remove);
-    expect(e2e.indexOf(remove)).toBeLessThan(e2e.indexOf("./node_modules/.bin/playwright install --with-deps chromium"));
-    expect(e2e).not.toMatch(/--allow-unauthenticated|AllowInsecureRepositories/);
+    for (const job of ["e2e", "nfl-season-replay"]) {
+      const browserJob = jobSource(workflow, job);
+      expect(browserJob).toContain(remove);
+      expect(browserJob.indexOf(remove)).toBeLessThan(browserJob.indexOf("./node_modules/.bin/playwright install --with-deps chromium"));
+      expect(browserJob).not.toMatch(/--allow-unauthenticated|AllowInsecureRepositories/);
+    }
   });
 
   it("deploys only successful main pushes with scoped credentials, migrations, and a health retry", () => {
     const workflow = workflowSource();
     const deploy = jobSource(workflow, "deploy");
 
-    expect(deploy).toMatch(/needs:\s*ci/);
+    expect(deploy).toMatch(/^    needs: \[ci, nfl-season-replay\]$/m);
     expect(deploy).toMatch(/if:\s*github\.event_name == ['"]push['"] && github\.ref == ['"]refs\/heads\/main['"]/);
     expect(deploy).toMatch(/runs-on:\s*ubuntu-24\.04/);
     expect(deploy).toMatch(/timeout-minutes:\s*45/);

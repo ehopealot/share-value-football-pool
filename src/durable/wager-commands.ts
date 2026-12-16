@@ -1,3 +1,4 @@
+import { systemClock, type Clock } from "../platform/clock";
 import { assertBettingOpen } from "../domain/betting-week";
 import { WHOLE_SHARE_MICROS, parseIntegerText } from "../domain/fixed-point";
 import { adjustTeaserLine, validateTeaser } from "../domain/grading";
@@ -12,7 +13,6 @@ type Sql = { exec(query: string, ...params: SqlStorageValue[]): Iterable<Record<
 type Placement = Extract<PoolCommand, { type: "PlaceStraightWager" | "PlaceTeaserWager" | "PlaceParlayWager" }>;
 type WagerLeg = Extract<Placement, { type: "PlaceStraightWager" }>["leg"] | Extract<Placement, { type: "PlaceTeaserWager" | "PlaceParlayWager" }>["legs"][number];
 const first = (sql: Sql, query: string, ...params: SqlStorageValue[]) => [...sql.exec(query, ...params)][0];
-const now = () => new Date().toISOString();
 const gcd = (a: bigint, b: bigint): bigint => b === 0n ? a : gcd(b, a % b);
 const lcm = (a: bigint, b: bigint): bigint => a / gcd(a, b) * b;
 
@@ -49,8 +49,8 @@ function assertSideBetLimit(sql: Sql, command: Placement, legs: WagerLeg[], maxS
 }
 
 /** Locks whole shares and records every accepted provider/offer term before any result is available. */
-export function placeWager(sql: Sql, command: Placement): { wagerId: string } {
-  assertBettingOpen(new Date());
+export function placeWager(sql: Sql, command: Placement, clock: Clock = systemClock): { wagerId: string } {
+  assertBettingOpen(clock.now());
   const risk = parseIntegerText(command.riskMicros);
   if (risk < WHOLE_SHARE_MICROS || risk % WHOLE_SHARE_MICROS !== 0n) throw new Error("WHOLE_SHARE_RISK_REQUIRED");
   const season = first(sql, "SELECT season.state, pool.max_side_bet_micros FROM season JOIN pool ON 1 = 1 WHERE season.id = ?", command.seasonId);
@@ -77,10 +77,10 @@ export function placeWager(sql: Sql, command: Placement): { wagerId: string } {
     const derivedOdds = parlayOdds(legs);
     if (command.rulesetVersion !== PARLAY_RULESET_ID || derivedOdds !== command.acceptedOdds || legs.some((leg) => leg.adjustedLine !== leg.originalLine)) throw new Error("INVALID_PARLAY_TERMS");
   }
-  if (legs.some((leg) => new Date(leg.eventStartsAt).getTime() <= Date.now())) throw new Error("MARKET_LOCKED");
+  if (legs.some((leg) => new Date(leg.eventStartsAt).getTime() <= clock.now().getTime())) throw new Error("MARKET_LOCKED");
   assertSideBetLimit(sql, command, legs, maxSideBetMicros);
 
-  const confirmedAt = now();
+  const confirmedAt = clock.now().toISOString();
   sql.exec("UPDATE share_account SET available_micros = ?, locked_micros = ?, row_version = row_version + 1 WHERE season_id = ? AND member_id = ?", (parseIntegerText(String(account.available_micros)) - risk).toString(), (parseIntegerText(String(account.locked_micros ?? "0")) + risk).toString(), command.seasonId, command.actorId);
   const wagerType = command.type === "PlaceStraightWager" ? "straight" : command.type === "PlaceTeaserWager" ? "teaser" : "parlay";
   sql.exec("INSERT INTO wager (id, season_id, owner_id, type, risk_micros, accepted_odds, status, ruleset_version, confirmed_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)", command.wagerId, command.seasonId, command.actorId, wagerType, risk.toString(), command.acceptedOdds, command.rulesetVersion, confirmedAt);

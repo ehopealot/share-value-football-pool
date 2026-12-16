@@ -18,6 +18,7 @@
     "test:structure": "vitest run --project=structure",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:nfl-season": "playwright test e2e/nfl-season.spec.ts",
     "t10:serial-gate": "node scripts/run-t10-serial-gate.mjs",
     "verify:direction-contract": "node scripts/verify-direction-contract.mjs",
     "verify:wrangler-parity": "node scripts/verify-wrangler-parity.mjs",
