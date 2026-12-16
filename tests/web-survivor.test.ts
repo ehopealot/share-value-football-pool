@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReadSurvivorWeek } from "../src/contracts/survivor";
 import { api, survivorCommandRecovery } from "../src/web/api";
 import { PoolNavigation } from "../src/web/components/Layout";
-import { SurvivorStandingsTable } from "../src/web/pages/SurvivorSeasonPage";
+import { SurvivorHoldNotices, SurvivorStandingsTable } from "../src/web/pages/SurvivorSeasonPage";
 import { SurvivorAdminSeasonPage, survivorHoldActions } from "../src/web/pages/SurvivorAdminPage";
 import { SurvivorMatchups, SurvivorRevealedPicks } from "../src/web/pages/WeeklyPicksPage";
 
@@ -75,6 +75,11 @@ describe("Survivor browser contracts", () => {
     expect(survivorHoldActions({ ...hold, kind: "no_eligible_games" })).toEqual(["resume_week", "waive_misses"]);
     expect(survivorHoldActions({ ...hold, kind: "correction_review" })).toEqual(["apply_correction", "keep_result"]);
     expect(survivorHoldActions({ ...hold, kind: "correction_review", resolvedAt: at })).toEqual([]);
+    const restored = { ...hold, kind: "schedule_restoration" as const, gameId: "game", scheduleRevision: 3 };
+    expect(survivorHoldActions(restored)).toEqual(["apply_correction", "keep_result"]);
+    const publicNotice = renderToStaticMarkup(createElement(SurvivorHoldNotices, { slug: "pool", commissioner: false, data: { ...week, holds: [restored] } }));
+    expect(publicNotice).toContain("After a later lock, the settled result stays in place.");
+    expect(publicNotice).not.toContain("Review results and holds");
   });
 
   it("submits the observed revision and rejects a mismatched success receipt", async () => {

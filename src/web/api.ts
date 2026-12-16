@@ -126,6 +126,7 @@ const survivorErrors: Record<string, string> = {
   SURVIVOR_GAME_NOT_STARTED: "A final score requires a recorded kickoff. Verify the official game status first.",
   SURVIVOR_RESULT_STALE: "The result evidence changed. Review the latest result before trying again.",
   SURVIVOR_HOLD_STALE: "That hold is no longer open. Review the latest evidence.",
+  SURVIVOR_RESTORATION_DOWNSTREAM_LOCKED: "A game in a later week is already locked. Keep the settled result and record your reason.",
   SURVIVOR_INVALID_RESOLUTION: "That action does not resolve this hold. Review the available actions.",
   SURVIVOR_REVIEW_PENDING: "Resolve the pending correction review before taking this action.",
   SURVIVOR_RESULTS_UNRESOLVED: "The prior week or a correction is still unresolved. Address that first.",
@@ -140,7 +141,7 @@ const survivorRefreshCodes = new Set([
   "IDEMPOTENCY_CONFLICT", "SEASON_NOT_ACTIVE", "SEASON_NOT_DRAFT", "OVERLAPPING_SEASON", "SURVIVOR_REVISION_STALE", "SURVIVOR_PICK_LOCKED", "SURVIVOR_GAME_UNAVAILABLE",
   "SURVIVOR_TEAM_ALREADY_USED", "SURVIVOR_INVALID_SELECTION", "SURVIVOR_NO_ENTRY", "SURVIVOR_ELIMINATED", "SURVIVOR_WEEK_NOT_OPEN", "SURVIVOR_ON_HOLD",
   "NFL_SCHEDULE_UNVERIFIED", "SURVIVOR_SCHEDULE_CONFLICT", "SURVIVOR_RESULT_STALE", "SURVIVOR_HOLD_STALE", "SURVIVOR_REVIEW_PENDING", "SURVIVOR_SEASON_IMMUTABLE",
-  "SURVIVOR_NO_ELIGIBLE_GAMES", "SURVIVOR_GAMES_AVAILABLE", "SURVIVOR_ROSTER_NOT_FROZEN", "SURVIVOR_RESULTS_UNRESOLVED", "SURVIVOR_GAME_NOT_LOCKED", "SURVIVOR_GAME_NOT_STARTED"
+  "SURVIVOR_NO_ELIGIBLE_GAMES", "SURVIVOR_GAMES_AVAILABLE", "SURVIVOR_ROSTER_NOT_FROZEN", "SURVIVOR_RESULTS_UNRESOLVED", "SURVIVOR_GAME_NOT_LOCKED", "SURVIVOR_GAME_NOT_STARTED", "SURVIVOR_RESTORATION_DOWNSTREAM_LOCKED"
 ]);
 export const survivorCommandRecovery = (error?: { code?: string; status?: number }) => {
   if (!error?.status || error.status >= 500 || error.status === 429) return "retry";

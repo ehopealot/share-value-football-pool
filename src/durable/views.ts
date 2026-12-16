@@ -138,6 +138,7 @@ function survivorSeasonRead(sql: SqlStorage, seasonId: string, commandVersion: s
       weeks: weeks.map(week => ({ week: week.week, openedAt: week.opened_at, settledAt: week.settled_at })), standings,
       activeCount: entries.filter(entry => entry.elimination === null).length,
       holds: holds.map(hold => ({ id: hold.id, week: hold.week, kind: hold.kind, gameId: hold.game_id,
+        ...(hold.schedule_revision === null ? {} : { scheduleRevision: hold.schedule_revision }),
         proposedResult: resultEvidence(hold.evidence_id === null ? undefined : results.get(hold.evidence_id)),
         priorResult: resultEvidence(results.get(hold.prior_result_id ?? -1)), createdAt: hold.created_at,
         resolvedAt: hold.resolved_at, actorId: hold.actor_id, disposition: hold.disposition, reason: hold.reason })) } };
@@ -167,7 +168,7 @@ function shapeSurvivorSlate(sql: SqlStorage, seasonId: string, week: number, rea
   const owned = picks.find(pick => pick.member_id === viewer);
   const ownGame = owned ? byId.get(owned.game_id) : undefined;
   const available = (game: SurvivorGame) => open && survivorGameAvailable(game, now);
-  return { open, owned: owned && ownGame ? { ...visible(owned), revision: owned.revision, editable: open && ownGame.revealed_at === null && (Boolean(ownGame.prelock_cancel) || (ownGame.status === "postponed" && ownGame.lock_at === null) || !survivorPickLocked(ownGame.lock_at, now)), needsReplacement: Boolean(ownGame.prelock_cancel) } : null,
+  return { open, owned: owned && ownGame ? { ...visible(owned), revision: owned.revision, editable: open && ownGame.revealed_at === null && (Boolean(ownGame.prelock_cancel) || (ownGame.status === "postponed" && ownGame.lock_at === null) || (ownGame.provider_block === null && !survivorPickLocked(ownGame.lock_at, now))), needsReplacement: Boolean(ownGame.prelock_cancel) } : null,
     slate: { week, openedAt: round.opened_at, settledAt: round.settled_at, missedAt: round.missed_at, missesWaived: Boolean(round.waived),
       scheduleRevision: games[0]?.revision ?? null, nextLockAt: games.filter(available).flatMap(game => game.lock_at ?? []).sort()[0] ?? null,
       games: games.map(game => ({ gameId: game.game_id, homeTeamId: game.home_team, awayTeamId: game.away_team, homeTeamName: nflTeamName(game.home_team), awayTeamName: nflTeamName(game.away_team),

@@ -194,8 +194,21 @@ it.each(["schedule", "provider", "commissioner"])("never reveals a pick or freez
   const postponed = { id: first.id, at: postponedAt, status: "postponed" as const };
   await f.publish(postponedAt, [postponed]);
   await f.drain();
-  // A scoreless in_progress row at the original kickoff can be clock-derived.
-  await f.publish(cancelledAt, [postponed, { id: first.id, at: cancelledAt, status: source === "provider" ? "cancelled" : "in_progress" }]);
+  // Let the real lock alarm sample the provider's scoreless in_progress row before anyone records a void.
+  const clockOnly = { id: first.id, at: first.kickoff, status: "in_progress" as const };
+  await f.publish(first.kickoff, [postponed, clockOnly]);
+  await f.drain();
+  const cam = await f.join("cam");
+  const expectPrivateUntilRealStart = async () => {
+    for (const who of ["ada", "ben", "cam"]) {
+      const view = ReadSurvivorWeek.parse((await f.read(who, 1)).body);
+      expect(view.rosterFrozenAt).toBeNull();
+      expect(view.slate.picks).toEqual([]);
+      expect(SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body).slates[0].picks).toEqual([]);
+    }
+  };
+  await expectPrivateUntilRealStart();
+  await f.publish(cancelledAt, [postponed, clockOnly, { id: first.id, at: cancelledAt, status: source === "provider" ? "cancelled" : "in_progress" }]);
   if (source === "schedule") expect(await f.revise({ seasonYear: 2026, phase: "regular", revision: 3,
     review: { reference: "Official bulletin", reviewer: "Fixture", reason: "Postponed game canceled" },
     weeks: weeks.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id) })),
@@ -204,13 +217,7 @@ it.each(["schedule", "provider", "commissioner"])("never reveals a pick or freez
   if (source === "commissioner") expect(await f.admin({ idempotencyKey: "cancel-postponed", resolution: { action: "record_result", gameId: first.id, expectedResultId: null,
     result: { status: "cancelled", homeScore: null, awayScore: null }, reason: "Official bulletin canceled the unstarted game" } })).toMatchObject({ status: 200 });
   await f.drain();
-  const cam = await f.join("cam");
-  for (const who of ["ada", "ben", "cam"]) {
-    const view = ReadSurvivorWeek.parse((await f.read(who, 1)).body);
-    expect(view.rosterFrozenAt).toBeNull();
-    expect(view.slate.picks).toEqual([]);
-    expect(SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body).slates[0].picks).toEqual([]);
-  }
+  await expectPrivateUntilRealStart();
   const nextKickoff = f.week(1).games.map(game => game.kickoff).filter(kickoff => kickoff > first.kickoff).sort()[0];
   expect(await f.pick("cam", next, 0, "valid-entry-after-cancel")).toMatchObject({ status: 200 });
   await f.advance(nextKickoff);

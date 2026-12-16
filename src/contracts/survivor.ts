@@ -22,7 +22,8 @@ export const survivorGrade = z.enum(["win", "loss", "tie", "void", "miss", "inel
 const elimination = z.enum(["loss", "tie", "miss", "ineligible"]);
 const resultEvidence = z.object({ id: sequence, version: z.string(), source: z.enum(["provider", "schedule", "commissioner"]), result: survivorGameResult, observedAt: time }).strict();
 const hold = z.object({
-  id: sequence, week: nflWeekNumber, kind: z.enum(["delayed_results", "correction_review", "no_eligible_games"]), gameId: nflGameId.nullable(),
+  id: sequence, week: nflWeekNumber, kind: z.enum(["delayed_results", "correction_review", "schedule_restoration", "no_eligible_games"]), gameId: nflGameId.nullable(),
+  scheduleRevision: sequence.optional(),
   proposedResult: resultEvidence.nullable(), priorResult: resultEvidence.nullable(), createdAt: time, resolvedAt: time.nullable(), actorId: id.nullable(),
   disposition: z.string().nullable(), reason: reason.nullable()
 }).strict();

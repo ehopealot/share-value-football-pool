@@ -8,27 +8,30 @@ export const poolTableDdl = `CREATE TABLE IF NOT EXISTS pool (id TEXT PRIMARY KE
 export const survivorTableNames = [
   "survivor_season", "survivor_week", "survivor_schedule_snapshot", "survivor_game", "survivor_entry",
   "survivor_pick", "survivor_pick_revision", "survivor_result", "survivor_grade", "survivor_grade_history",
-  "survivor_hold", "survivor_excused"
+  "survivor_hold", "survivor_excused", "survivor_cutoff_miss"
 ] as const;
+
+const survivorProviderBlockColumn = "provider_block TEXT CHECK(provider_block IN ('conflict','started'))";
 
 const survivorSchema = [
   `CREATE TABLE IF NOT EXISTS survivor_season (season_id TEXT PRIMARY KEY, current_week INTEGER NOT NULL, frozen_at TEXT, next_check_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS survivor_week (season_id TEXT NOT NULL, week INTEGER NOT NULL, opened_at TEXT, settled_at TEXT, missed_at TEXT, miss_floor TEXT, waived INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(season_id, week))`,
   `CREATE TABLE IF NOT EXISTS survivor_schedule_snapshot (season_id TEXT NOT NULL, week INTEGER NOT NULL, revision INTEGER NOT NULL, publication_json TEXT NOT NULL, PRIMARY KEY(season_id, week, revision))`,
-  `CREATE TABLE IF NOT EXISTS survivor_game (season_id TEXT NOT NULL, game_id TEXT NOT NULL, week INTEGER NOT NULL, home_team TEXT NOT NULL, away_team TEXT NOT NULL, kickoff TEXT, lock_at TEXT, status TEXT NOT NULL, revision INTEGER NOT NULL, provider_event_id TEXT, prelock_cancel INTEGER NOT NULL, revealed_at TEXT, result_id INTEGER, PRIMARY KEY(season_id, game_id))`,
+  `CREATE TABLE IF NOT EXISTS survivor_game (season_id TEXT NOT NULL, game_id TEXT NOT NULL, week INTEGER NOT NULL, home_team TEXT NOT NULL, away_team TEXT NOT NULL, kickoff TEXT, lock_at TEXT, status TEXT NOT NULL, revision INTEGER NOT NULL, provider_event_id TEXT, prelock_cancel INTEGER NOT NULL, revealed_at TEXT, result_id INTEGER, postponed_revision INTEGER, ${survivorProviderBlockColumn}, PRIMARY KEY(season_id, game_id))`,
   `CREATE INDEX IF NOT EXISTS survivor_game_week ON survivor_game(season_id, week, game_id)`,
   `CREATE TABLE IF NOT EXISTS survivor_entry (season_id TEXT NOT NULL, member_id TEXT NOT NULL, eliminated_week INTEGER, elimination TEXT, winner INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(season_id, member_id))`,
   `CREATE TABLE IF NOT EXISTS survivor_pick (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, revision INTEGER NOT NULL, game_id TEXT NOT NULL, team_id TEXT NOT NULL, saved_at TEXT NOT NULL, PRIMARY KEY(season_id, week, member_id))`,
   `CREATE INDEX IF NOT EXISTS survivor_pick_game ON survivor_pick(season_id, game_id)`,
   `CREATE TABLE IF NOT EXISTS survivor_pick_revision (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, revision INTEGER NOT NULL, game_id TEXT NOT NULL, team_id TEXT NOT NULL, saved_at TEXT NOT NULL, command_id TEXT NOT NULL UNIQUE, PRIMARY KEY(season_id, week, member_id, revision))`,
-  `CREATE TABLE IF NOT EXISTS survivor_result (id INTEGER PRIMARY KEY, season_id TEXT NOT NULL, game_id TEXT NOT NULL, version TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, home_score INTEGER, away_score INTEGER, observed_at TEXT NOT NULL, UNIQUE(season_id, game_id, version))`,
+  `CREATE TABLE IF NOT EXISTS survivor_result (id INTEGER PRIMARY KEY, season_id TEXT NOT NULL, game_id TEXT NOT NULL, version TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, home_score INTEGER, away_score INTEGER, observed_at TEXT NOT NULL, cancellation_effective_at TEXT, UNIQUE(season_id, game_id, version))`,
   `CREATE TABLE IF NOT EXISTS survivor_grade (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, grade TEXT NOT NULL, game_id TEXT, team_id TEXT, pick_revision INTEGER, result_id INTEGER, PRIMARY KEY(season_id, week, member_id))`,
   `CREATE INDEX IF NOT EXISTS survivor_used_team ON survivor_grade(season_id, member_id, team_id, week) WHERE grade = 'win'`,
   `CREATE TABLE IF NOT EXISTS survivor_grade_history (id INTEGER PRIMARY KEY, season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, grade TEXT, game_id TEXT, team_id TEXT, pick_revision INTEGER, result_id INTEGER, graded_at TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS survivor_grade_history_week ON survivor_grade_history(season_id, week, member_id)`,
-  `CREATE TABLE IF NOT EXISTS survivor_hold (id INTEGER PRIMARY KEY, season_id TEXT NOT NULL, week INTEGER NOT NULL, kind TEXT NOT NULL, evidence_id INTEGER, prior_result_id INTEGER, game_id TEXT, created_at TEXT NOT NULL, resolved_at TEXT, actor_id TEXT, disposition TEXT, reason TEXT, command_id TEXT)`,
+  `CREATE TABLE IF NOT EXISTS survivor_hold (id INTEGER PRIMARY KEY, season_id TEXT NOT NULL, week INTEGER NOT NULL, kind TEXT NOT NULL, evidence_id INTEGER, prior_result_id INTEGER, game_id TEXT, created_at TEXT NOT NULL, resolved_at TEXT, actor_id TEXT, disposition TEXT, reason TEXT, command_id TEXT, schedule_revision INTEGER)`,
   `CREATE INDEX IF NOT EXISTS survivor_hold_season ON survivor_hold(season_id, resolved_at, week)`,
-  `CREATE TABLE IF NOT EXISTS survivor_excused (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, command_id TEXT NOT NULL, PRIMARY KEY(season_id, week, member_id))`
+  `CREATE TABLE IF NOT EXISTS survivor_excused (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, command_id TEXT NOT NULL, PRIMARY KEY(season_id, week, member_id))`,
+  `CREATE TABLE IF NOT EXISTS survivor_cutoff_miss (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, cutoff_at TEXT NOT NULL, PRIMARY KEY(season_id, week, member_id, cutoff_at))`
 ] as const;
 
 export const poolSchema = [
@@ -127,4 +130,16 @@ export const migrateAdditivePoolStorage = (sql: SqlStorage): void => {
   sql.exec("UPDATE message_board_entry SET is_announcement = 0 WHERE is_announcement IS NULL");
   const superBowlColumns = [...sql.exec<{ name: string }>("PRAGMA table_info(season_super_bowl)")];
   if (!superBowlColumns.some((column) => column.name === "event_starts_at")) sql.exec("ALTER TABLE season_super_bowl ADD COLUMN event_starts_at TEXT");
+  const survivorGameColumns = new Set([...sql.exec<{ name: string }>("PRAGMA table_info(survivor_game)")].map(column => column.name));
+  if (survivorGameColumns.size) {
+    if (!survivorGameColumns.has("postponed_revision")) {
+      sql.exec("ALTER TABLE survivor_game ADD COLUMN postponed_revision INTEGER");
+      sql.exec("UPDATE survivor_game SET postponed_revision=revision WHERE status='postponed' AND revealed_at IS NULL");
+    }
+    if (!survivorGameColumns.has("provider_block")) sql.exec(`ALTER TABLE survivor_game ADD COLUMN ${survivorProviderBlockColumn}`);
+  }
+  for (const [table, name, type] of [["survivor_result", "cancellation_effective_at", "TEXT"], ["survivor_hold", "schedule_revision", "INTEGER"]]) {
+    const existing = [...sql.exec<{ name: string }>(`PRAGMA table_info(${table})`)];
+    if (existing.length && !existing.some(column => column.name === name)) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  }
 };

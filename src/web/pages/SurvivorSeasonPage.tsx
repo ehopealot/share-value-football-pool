@@ -4,7 +4,7 @@ import { SURVIVOR_RULESET_ID } from "../../domain/survivor";
 import type { ReadSurvivorSeason } from "../../contracts/survivor";
 import { api, survivorErrorMessage, survivorSeasonEndpoint } from "../api";
 import { ErrorSummary, StateNotice } from "../components/Status";
-import { latestSurvivorSeason, survivorActionLabel, survivorGradeLabel, survivorHoldLabel, survivorLocalTime, survivorResultLabel, survivorWeekHref, useSurvivorRead, type SurvivorPoolProps } from "../survivor";
+import { latestSurvivorSeason, survivorActionLabel, survivorGradeLabel, survivorHoldLabel, survivorLocalTime, survivorRestorationPolicy, survivorResultLabel, survivorWeekHref, useSurvivorRead, type SurvivorPoolProps } from "../survivor";
 
 export function SurvivorCommissionerNav({ slug }: { slug: string }) {
   return <nav className="pool-nav" aria-label="Commissioner navigation"><Link to={`/p/${slug}/admin/season`}>Season</Link><Link to={`/p/${slug}/admin/members`}>Members</Link><Link to={`/p/${slug}/admin/corrections`}>Results and holds</Link><Link to={`/p/${slug}/admin/settings`}>Settings</Link></nav>;
@@ -30,6 +30,7 @@ export function SurvivorHoldNotices({ data, slug, commissioner }: { data: ReadSu
   const open = data.holds.filter(hold => !hold.resolvedAt);
   if (!open.length) return null;
   return <StateNotice title="Season on hold"><p>New picks are paused. A hold does not erase saved picks or reopen locked games.</p><ul>{open.map(hold => <li key={hold.id}>Week {hold.week}: {survivorHoldLabel[hold.kind]}</li>)}</ul>
+    {open.some(hold => hold.kind === "schedule_restoration") && <p>{survivorRestorationPolicy}</p>}
     {commissioner && <Link to={`/p/${slug}/admin/corrections`}>Review results and holds</Link>}</StateNotice>;
 }
 
@@ -64,7 +65,8 @@ export function SurvivorResolutionHistory({ data, members }: { data: ReadSurvivo
   return <section className="table-ribbon-section" aria-labelledby="survivor-audit"><h2 className="table-ribbon" id="survivor-audit">Resolution history</h2>
     <div className="table-scroll" role="region" tabIndex={0} aria-labelledby="survivor-audit"><table>
       <thead><tr><th scope="col">Week</th><th scope="col">Action</th><th scope="col">Commissioner</th><th scope="col">Reason</th><th scope="col">Recorded</th></tr></thead>
-      <tbody>{resolved.map(hold => <tr key={hold.id}><th scope="row">Week {hold.week}</th><td>{survivorActionLabel[hold.disposition as keyof typeof survivorActionLabel] ?? hold.disposition ?? survivorHoldLabel[hold.kind]}
+      <tbody>{resolved.map(hold => <tr key={hold.id}><th scope="row">Week {hold.week}</th><td>{hold.kind === "schedule_restoration" && hold.disposition === "apply_correction" ? "Restored game" : hold.kind === "schedule_restoration" && hold.disposition === "keep_result" ? "Kept settled result" : survivorActionLabel[hold.disposition as keyof typeof survivorActionLabel] ?? hold.disposition ?? survivorHoldLabel[hold.kind]}
+        {hold.scheduleRevision && <><br/>Reviewed schedule revision {hold.scheduleRevision}</>}
         {hold.proposedResult && <><br/>{survivorResultLabel(hold.proposedResult.result)}</>}</td><td>{members.find(row => row.memberId === hold.actorId)?.displayName ?? hold.actorId ?? "—"}</td><td>{hold.reason ?? "—"}</td><td>{hold.resolvedAt && <time dateTime={hold.resolvedAt}>{survivorLocalTime(hold.resolvedAt)}</time>}</td></tr>)}</tbody>
     </table></div>
   </section>;

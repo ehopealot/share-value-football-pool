@@ -4,7 +4,7 @@ import type { ReadSurvivorSeason } from "../../contracts/survivor";
 import { useFrozenAdminCommand } from "../admin-command";
 import { api, ApiError, survivorCommandRecovery, survivorErrorMessage, type SurvivorResolutionRequest } from "../api";
 import { ErrorSummary, StateNotice } from "../components/Status";
-import { latestSurvivorSeason, parseSurvivorWeek, survivorActionLabel, survivorHoldLabel, survivorLocalTime, survivorMatchup, survivorResultLabel, useSurvivorRead, type SurvivorHold, type SurvivorPoolProps } from "../survivor";
+import { latestSurvivorSeason, parseSurvivorWeek, survivorActionLabel, survivorHoldLabel, survivorLocalTime, survivorMatchup, survivorRestorationPolicy, survivorResultLabel, useSurvivorRead, type SurvivorHold, type SurvivorPoolProps } from "../survivor";
 import { SurvivorCommissionerNav, SurvivorResolutionHistory } from "./SurvivorSeasonPage";
 
 export function SurvivorAdminSeasonPage(props: SurvivorPoolProps) {
@@ -69,7 +69,7 @@ export function SurvivorAdminSeasonPage(props: SurvivorPoolProps) {
 
 type Resolution = SurvivorResolutionRequest["resolution"];
 type ResolutionAction = Exclude<Resolution["action"], "record_result">;
-export const survivorHoldActions = (hold: SurvivorHold): readonly ResolutionAction[] => hold.resolvedAt ? [] : hold.kind === "correction_review" ? ["apply_correction", "keep_result"] : hold.kind === "delayed_results" ? ["acknowledge_delay"] : ["resume_week", "waive_misses"];
+export const survivorHoldActions = (hold: SurvivorHold): readonly ResolutionAction[] => hold.resolvedAt ? [] : (hold.kind === "correction_review" || hold.kind === "schedule_restoration") ? ["apply_correction", "keep_result"] : hold.kind === "delayed_results" ? ["acknowledge_delay"] : ["resume_week", "waive_misses"];
 
 export function SurvivorCorrectionsPage(props: SurvivorPoolProps) {
   const { slug, view } = props;
@@ -119,7 +119,7 @@ function SurvivorCorrections({ slug, view, refreshPool, seasonId, label }: Survi
     <section className="table-ribbon-section"><h2 className="table-ribbon">Open holds</h2>
       {!openHolds.length && <p>No holds require review.</p>}
       {openHolds.map(hold => <HoldResolutionForm key={`${hold.id}:${editVersion}`} hold={hold} data={data} disabled={locked}
-        superseded={hold.kind === "correction_review" && openHolds.some(other => other.kind === hold.kind && other.gameId === hold.gameId && other.id > hold.id)} resolve={resolve}/>)}
+        superseded={hold.gameId !== null && openHolds.some(other => other.kind === hold.kind && other.gameId === hold.gameId && other.id > hold.id)} resolve={resolve}/>)}
     </section>
     <section className="table-ribbon-section"><h2 className="table-ribbon">Record a result</h2><p>Use verified official evidence only. A result can advance, eliminate or reopen eligibility. Never enter a result just because the feed is missing it.</p>
       <label>Result week<select value={week ?? ""} disabled={locked} onChange={event => setParams({ week: event.target.value }, { replace: true })}>
@@ -141,19 +141,20 @@ function HoldResolutionForm({ hold, data, disabled, superseded, resolve }: { hol
   const [action, setAction] = useState<ResolutionAction>();
   const [reason, setReason] = useState("");
   const actions = survivorHoldActions(hold);
-  const priorSettled = data.weeks.some(week => week.week === hold.week - 1 && week.settledAt) && !data.holds.some(other => other.kind === "correction_review" && !other.resolvedAt);
+  const priorSettled = data.weeks.some(week => week.week === hold.week - 1 && week.settledAt) && !data.holds.some(other => (other.kind === "correction_review" || other.kind === "schedule_restoration") && !other.resolvedAt);
   const cannotAcknowledge = hold.kind === "delayed_results" && !priorSettled;
   return <section className="survivor-hold" aria-labelledby={`survivor-hold-${hold.id}`}><h3 id={`survivor-hold-${hold.id}`}>Week {hold.week}: {survivorHoldLabel[hold.kind]}</h3>
     {hold.gameId && <p>Game ID: {hold.gameId}</p>}
     {hold.priorResult && <p>Current evidence: <ResultEvidence evidence={hold.priorResult}/></p>}
     {hold.proposedResult && <p>Proposed evidence: <ResultEvidence evidence={hold.proposedResult}/></p>}
+    {hold.kind === "schedule_restoration" && <p>Reviewed schedule revision {hold.scheduleRevision}. {survivorRestorationPolicy}</p>}
     {superseded ? <p>Review the newer evidence for this game below.</p> : cannotAcknowledge ? <p>Resolve the prior week’s results and any pending corrections first.</p> : <form onSubmit={event => {
       event.preventDefault(); if (action && reason.trim()) void resolve({ action, holdId: hold.id, reason: reason.trim() });
     }}>
       {hold.kind === "delayed_results" && <p>Acknowledging the delay reopens only future eligible games.</p>}
       {hold.kind === "no_eligible_games" && <p>Resume if reviewed future games are available. Otherwise, once the roster is frozen, record a waiver. If a game was canceled after the last chance to replace it, only the displaced picks are excused.</p>}
       <label>Resolution<select required value={action ?? ""} disabled={disabled} onChange={event => setAction(actions.find(action => action === event.target.value))}>
-        <option value="">Choose an action</option>{actions.map(action => <option key={action} value={action} disabled={action === "waive_misses" && !data.rosterFrozenAt}>{survivorActionLabel[action]}</option>)}
+        <option value="">Choose an action</option>{actions.map(action => <option key={action} value={action} disabled={action === "waive_misses" && !data.rosterFrozenAt}>{hold.kind === "schedule_restoration" ? action === "apply_correction" ? "Restore game" : "Keep settled result" : survivorActionLabel[action]}</option>)}
       </select></label>
       <label>Resolution reason<textarea required maxLength={500} value={reason} disabled={disabled} onChange={event => setReason(event.target.value)}/></label>
       <button className="primary-action" disabled={disabled || !action || !reason.trim()}>Resolve hold</button>

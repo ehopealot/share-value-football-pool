@@ -8,16 +8,17 @@ export type SurvivorWeek = { week: number; opened_at: string | null; settled_at:
 export type SurvivorGame = {
   game_id: string; week: number; home_team: NflTeamId; away_team: NflTeamId; kickoff: string | null; lock_at: string | null;
   status: PublishedNflGame["status"]; revision: number; provider_event_id: string | null; prelock_cancel: number; revealed_at: string | null; result_id: number | null;
+  postponed_revision: number | null; provider_block: "conflict" | "started" | null;
 };
 export type SurvivorPick = { week: number; member_id: string; revision: number; game_id: string; team_id: NflTeamId; saved_at: string };
 export type SurvivorEntry = { member_id: string; eliminated_week: number | null; elimination: SurvivorElimination | null; winner: number };
 export type SurvivorHold = {
-  id: number; week: number; kind: "correction_review" | "delayed_results" | "no_eligible_games"; evidence_id: number | null; prior_result_id: number | null; game_id: string | null;
-  created_at: string; resolved_at: string | null; actor_id: string | null; reason: string | null; disposition: string | null;
+  id: number; week: number; kind: "correction_review" | "schedule_restoration" | "delayed_results" | "no_eligible_games"; evidence_id: number | null; prior_result_id: number | null; game_id: string | null;
+  created_at: string; resolved_at: string | null; actor_id: string | null; reason: string | null; disposition: string | null; schedule_revision: number | null;
 };
 export type SurvivorResultRow = {
   id: number; game_id: string; version: string; source: "provider" | "schedule" | "commissioner"; status: SurvivorResult["status"];
-  home_score: number | null; away_score: number | null; observed_at: string;
+  home_score: number | null; away_score: number | null; observed_at: string; cancellation_effective_at: string | null;
 };
 const first = <T extends Record<string, SqlStorageValue>>(sql: SqlStorage, query: string, ...params: SqlStorageValue[]) => sql.exec<T>(query, ...params).toArray()[0];
 const rows = <T extends Record<string, SqlStorageValue>>(sql: SqlStorage, query: string, ...params: SqlStorageValue[]) => sql.exec<T>(query, ...params).toArray();
@@ -38,38 +39,44 @@ function facts(game: PublishedNflGame) {
   const status: SurvivorGame["status"] = terminal(game.status) ? game.status : terminal(provider?.status) ? provider.status :
     game.status === "postponed" || provider?.status === "postponed" ? "postponed" : "scheduled";
   const cancelledAt = terminal(game.status) ? game.statusSince : terminal(provider?.status) ? provider.finalizedAt : null;
-  return { status, prelockCancel: terminal(status) && (game.lockAt === null || (cancelledAt !== null && cancelledAt < game.lockAt)), provider };
-}
-
-function observedStart(game: PublishedNflGame, now: string, requiresStartEvidence: boolean) {
-  const { status, prelockCancel, provider } = facts(game);
-  if (prelockCancel || status === "postponed" || game.provider.state === "conflict" || game.kickoff === null || game.kickoff > now) return null;
-  // A void or clock-derived in_progress status cannot independently prove kickoff.
-  const scoredStart = provider && (provider.status === "in_progress" || provider.status === "final") && provider.hasScores && provider.observedAt >= game.kickoff;
-  return (!requiresStartEvidence && status === "scheduled") || scoredStart ? game.kickoff : null;
-}
-
-export function survivorGameAvailable(game: Pick<SurvivorGame, "status" | "lock_at" | "prelock_cancel" | "revealed_at" | "result_id">, now: string) {
-  return game.status === "scheduled" && !game.prelock_cancel && game.result_id === null && game.revealed_at === null && !survivorPickLocked(game.lock_at, now);
+  return { status, cancelledAt, prelockCancel: terminal(status) && (game.lockAt === null || (cancelledAt !== null && cancelledAt < game.lockAt)), provider };
 }
 
 const providerStarted = (game: PublishedNflGame) => game.provider.state === "observed" && (game.provider.status === "in_progress" || game.provider.status === "final");
+const scoredStart = (game: PublishedNflGame) => game.kickoff !== null && game.provider.state === "observed" &&
+  providerStarted(game) && game.provider.hasScores && game.provider.observedAt >= game.kickoff;
+
+function observedStart(game: PublishedNflGame, terms: SurvivorGame, now: string, recordingVoid: boolean) {
+  if (terms.prelock_cancel || terms.provider_block === "conflict" || game.kickoff === null || game.kickoff > now) return null;
+  // Neither a void nor a clock-derived in_progress lifts the privacy restriction of an unstarted postponement.
+  return scoredStart(game) || (!recordingVoid && terms.result_id === null && terms.postponed_revision === null && terms.status === "scheduled") ? game.kickoff : null;
+}
+
+export function survivorGameAvailable(game: SurvivorGame, now: string) {
+  return game.status === "scheduled" && game.provider_block === null && !game.prelock_cancel &&
+    game.result_id === null && game.revealed_at === null && !survivorPickLocked(game.lock_at, now);
+}
 
 function restoredBeforeLock(stored: SurvivorGame, game: PublishedNflGame) {
   return stored.prelock_cancel !== 0 && stored.revealed_at === null && game.statusSinceRevision > stored.revision &&
     (stored.lock_at === null || stored.lock_at > game.statusSince) && !survivorPickLocked(game.lockAt, game.statusSince) &&
-    facts(game).status === "scheduled";
+    game.status === "scheduled";
 }
 
-function withCurrentPickTerms(stored: SurvivorGame, game: PublishedNflGame) {
+const canRestore = (stored: SurvivorGame, game: PublishedNflGame) => restoredBeforeLock(stored, game) && facts(game).status === "scheduled";
+
+function currentGameTerms(game: PublishedNflGame, { week, revision }: Pick<PublishedNflWeek, "week" | "revision">, stored?: SurvivorGame, restore = false): SurvivorGame {
   const { status, prelockCancel } = facts(game);
-  const restored = restoredBeforeLock(stored, game);
-  return { ...stored, status, lock_at: game.lockAt, prelock_cancel: prelockCancel || (!restored && stored.prelock_cancel) ? 1 : 0,
-    result_id: restored ? null : stored.result_id };
-}
-
-function availableOnSlate(stored: SurvivorGame, game: PublishedNflGame, now: string) {
-  return game.provider.state !== "conflict" && !providerStarted(game) && survivorGameAvailable(withCurrentPickTerms(stored, game), now);
+  const postponed = stored?.postponed_revision ?? null;
+  const reviewedReschedule = postponed !== null && game.status === "scheduled" && game.kickoff !== null &&
+    (game.statusSinceRevision > postponed || (stored && revision > stored.revision && game.kickoff !== stored.kickoff));
+  const postponedRevision = stored?.revealed_at || scoredStart(game) ? null : status === "postponed" ? postponed ?? revision : reviewedReschedule ? null : postponed;
+  const resultId = restore ? null : stored?.result_id ?? null;
+  return { game_id: game.id, week, home_team: game.home, away_team: game.away, kickoff: game.kickoff, lock_at: game.lockAt,
+    status: status === "scheduled" && postponedRevision !== null ? "postponed" : status, revision, provider_event_id: game.providerEventId,
+    provider_block: game.provider.state === "conflict" ? "conflict" : providerStarted(game) ? "started" : null,
+    prelock_cancel: resultId !== null ? stored!.prelock_cancel : Number(prelockCancel), revealed_at: stored?.revealed_at ?? null,
+    result_id: resultId, postponed_revision: postponedRevision };
 }
 
 const validated = (week: PublishedNflWeek) => week.games.length > 0 && week.games.every(game => {
@@ -82,10 +89,10 @@ export function openSurvivorSeason(sql: SqlStorage, seasonId: string, slates: Pu
   const firstWeek = slates.find(week => week.week === 1);
   if (!firstWeek || !validated(firstWeek)) throw new Error("NFL_SCHEDULE_UNVERIFIED");
   // A reviewed reschedule never extends a lock already reached before the pool opened.
-  const playable = firstWeek.games.filter(game => !facts(game).prelockCancel);
-  if (!playable.length || !playable.some(game => facts(game).status === "scheduled")) throw new Error("NFL_SCHEDULE_UNVERIFIED");
-  if (playable.some(game => survivorPickLocked(game.lockAt, now) || providerStarted(game))) throw new Error("SURVIVOR_WEEK_ONE_STARTED");
-  if (first(sql, "SELECT 1 FROM survivor_hold h JOIN survivor_season l USING(season_id) JOIN season s ON s.id=l.season_id WHERE s.state='closed' AND h.resolved_at IS NULL AND h.kind='correction_review' AND s.id=(SELECT id FROM season WHERE state='closed' ORDER BY nfl_season_year DESC LIMIT 1)")) throw new Error("SURVIVOR_REVIEW_PENDING");
+  const playable = firstWeek.games.map(game => currentGameTerms(game, firstWeek)).filter(game => !game.prelock_cancel);
+  if (playable.some(game => survivorPickLocked(game.lock_at, now) || game.provider_block === "started")) throw new Error("SURVIVOR_WEEK_ONE_STARTED");
+  if (!playable.some(game => survivorGameAvailable(game, now))) throw new Error("NFL_SCHEDULE_UNVERIFIED");
+  if (first(sql, "SELECT 1 FROM survivor_hold h JOIN survivor_season l USING(season_id) JOIN season s ON s.id=l.season_id WHERE s.state='closed' AND h.resolved_at IS NULL AND h.kind IN ('correction_review','schedule_restoration') AND s.id=(SELECT id FROM season WHERE state='closed' ORDER BY nfl_season_year DESC LIMIT 1)")) throw new Error("SURVIVOR_REVIEW_PENDING");
   if (first(sql, "SELECT 1 FROM season WHERE state='closed' AND nfl_season_year >= ?", firstWeek.seasonYear)) throw new Error("SURVIVOR_SEASON_YEAR_OUT_OF_ORDER");
   sql.exec("INSERT INTO survivor_season VALUES (?, 1, NULL, ?)", seasonId, now);
   for (const week of slates) snapshotWeek(sql, seasonId, week, now);
@@ -100,7 +107,8 @@ export function freezeSurvivorRoster(sql: SqlStorage, lifecycle: SurvivorLifecyc
   const stored = new Map(gamesFor(sql, seasonId, 1).map(game => [game.game_id, game]));
   const firstKickoff = slate.games.flatMap(game => {
     const prior = stored.get(game.id);
-    return prior?.revealed_at ?? observedStart(game, now, prior?.result_id != null && !restoredBeforeLock(prior, game)) ?? [];
+    const restored = prior && canRestore(prior, game);
+    return prior?.revealed_at ?? observedStart(game, currentGameTerms(game, slate, prior, restored), now, false) ?? [];
   }).sort()[0];
   if (firstKickoff === undefined) return;
   sql.exec("INSERT INTO survivor_entry (season_id, member_id) SELECT ?, user_id FROM member WHERE status='active' AND joined_at < ?", seasonId, firstKickoff);
@@ -116,42 +124,84 @@ function matchesStoredWeek(sql: SqlStorage, seasonId: string, slate: PublishedNf
   });
 }
 
-function snapshotWeek(sql: SqlStorage, seasonId: string, slate: PublishedNflWeek, now: string, voidGameId?: string) {
-  const week = slate.week;
-  sql.exec("INSERT OR IGNORE INTO survivor_week (season_id, week) VALUES (?, ?)", seasonId, week);
-  const store = gamesFor(sql, seasonId, week);
-  if (store.length && !matchesStoredWeek(sql, seasonId, slate)) throw new Error("SURVIVOR_SCHEDULE_CONFLICT");
+function storeScheduleSnapshot(sql: SqlStorage, seasonId: string, slate: PublishedNflWeek) {
   // Store reviewed publication, not a snapshot of unrelated or subsequent provider data.
   const { games, ...publication } = slate;
-  sql.exec("INSERT OR IGNORE INTO survivor_schedule_snapshot VALUES (?, ?, ?, ?)", seasonId, week, slate.revision,
+  sql.exec("INSERT OR IGNORE INTO survivor_schedule_snapshot VALUES (?, ?, ?, ?)", seasonId, slate.week, slate.revision,
     JSON.stringify({ ...publication, games: games.map(({ provider: _provider, ...game }) => game) }));
+}
+
+const reviewedRestoration = (sql: SqlStorage, seasonId: string, game: PublishedNflGame) => first(sql,
+  `SELECT id FROM survivor_hold WHERE season_id=? AND game_id=? AND kind='schedule_restoration' AND schedule_revision=?`, seasonId, game.id, game.statusSinceRevision);
+
+function restorationReview(sql: SqlStorage, seasonId: string, slate: PublishedNflWeek, stored: SurvivorGame, game: PublishedNflGame, now: string) {
+  if (!restoredBeforeLock(stored, game)) return false;
+  // Keep the actual cancellation, including its revision, until the commissioner accepts this restoration.
+  if (reviewedRestoration(sql, seasonId, game)) return true;
+  if (!weekFor(sql, seasonId, slate.week)?.settled_at) return false;
+  storeScheduleSnapshot(sql, seasonId, slate);
+  sql.exec(`INSERT INTO survivor_hold (season_id,week,kind,prior_result_id,game_id,created_at,schedule_revision)
+    VALUES (?, ?, 'schedule_restoration', ?, ?, ?, ?)`, seasonId, slate.week, stored.result_id, game.id, now, game.statusSinceRevision);
+  return true;
+}
+
+function writeGameSnapshot(sql: SqlStorage, seasonId: string, game: PublishedNflGame, terms: SurvivorGame, now: string, recordingVoid = false) {
+  const reveal = terms.revealed_at ?? observedStart(game, terms, now, recordingVoid);
+  sql.exec(`INSERT INTO survivor_game (season_id, game_id, week, home_team, away_team, kickoff, lock_at, status, revision, provider_event_id, prelock_cancel,
+    revealed_at, result_id, postponed_revision, provider_block) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(season_id, game_id) DO UPDATE SET kickoff=excluded.kickoff, lock_at=excluded.lock_at, status=excluded.status, revision=excluded.revision,
+    provider_event_id=excluded.provider_event_id, prelock_cancel=excluded.prelock_cancel, revealed_at=excluded.revealed_at, result_id=excluded.result_id,
+    postponed_revision=excluded.postponed_revision, provider_block=excluded.provider_block
+    WHERE excluded.revision >= survivor_game.revision AND (survivor_game.kickoff IS NOT excluded.kickoff OR survivor_game.lock_at IS NOT excluded.lock_at
+    OR survivor_game.status IS NOT excluded.status OR survivor_game.revision IS NOT excluded.revision OR survivor_game.prelock_cancel IS NOT excluded.prelock_cancel
+    OR survivor_game.provider_event_id IS NOT excluded.provider_event_id OR survivor_game.revealed_at IS NOT excluded.revealed_at OR survivor_game.result_id IS NOT excluded.result_id
+    OR survivor_game.postponed_revision IS NOT excluded.postponed_revision OR survivor_game.provider_block IS NOT excluded.provider_block)`,
+  seasonId, game.id, terms.week, game.home, game.away, terms.kickoff, terms.lock_at, terms.status, terms.revision, terms.provider_event_id, terms.prelock_cancel,
+  reveal, terms.result_id, terms.postponed_revision, terms.provider_block);
+}
+
+function snapshotWeek(sql: SqlStorage, seasonId: string, slate: PublishedNflWeek, now: string, voidGameId?: string, closed = false) {
+  const store = gamesFor(sql, seasonId, slate.week);
+  if (store.length && !matchesStoredWeek(sql, seasonId, slate)) throw new Error("SURVIVOR_SCHEDULE_CONFLICT");
+  if (!closed) {
+    sql.exec("INSERT OR IGNORE INTO survivor_week (season_id, week) VALUES (?, ?)", seasonId, slate.week);
+    storeScheduleSnapshot(sql, seasonId, slate);
+  }
   const stored = new Map(store.map(game => [game.game_id, game]));
-  for (const game of games) {
-    const { status, prelockCancel } = facts(game);
+  for (const game of slate.games) {
     const prior = stored.get(game.id);
     const restored = prior && restoredBeforeLock(prior, game);
-    // Release only the effective binding; keep the cancellation and reviewed publications in history.
-    if (restored) sql.exec("UPDATE survivor_game SET result_id=NULL, prelock_cancel=0 WHERE season_id=? AND game_id=?", seasonId, game.id);
-    const reveal = observedStart(game, now, game.id === voidGameId || (!restored && prior?.result_id != null));
-    sql.exec(`INSERT INTO survivor_game (season_id, game_id, week, home_team, away_team, kickoff, lock_at, status, revision, provider_event_id, prelock_cancel, revealed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(season_id, game_id) DO UPDATE SET kickoff=excluded.kickoff, lock_at=excluded.lock_at,
-      status=excluded.status, revision=excluded.revision, provider_event_id=excluded.provider_event_id, prelock_cancel=CASE WHEN survivor_game.result_id IS NULL THEN excluded.prelock_cancel ELSE survivor_game.prelock_cancel END,
-      revealed_at=COALESCE(survivor_game.revealed_at, excluded.revealed_at)
-      WHERE excluded.revision >= survivor_game.revision AND (survivor_game.kickoff IS NOT excluded.kickoff OR survivor_game.lock_at IS NOT excluded.lock_at
-      OR survivor_game.status IS NOT excluded.status OR survivor_game.revision IS NOT excluded.revision OR (survivor_game.result_id IS NULL AND survivor_game.prelock_cancel IS NOT excluded.prelock_cancel)
-      OR survivor_game.provider_event_id IS NOT excluded.provider_event_id OR (survivor_game.revealed_at IS NULL AND excluded.revealed_at IS NOT NULL))`,
-    seasonId, game.id, week, game.home, game.away, game.kickoff, game.lockAt, status, slate.revision, game.providerEventId, prelockCancel ? 1 : 0, reveal);
+    if (restored && (restorationReview(sql, seasonId, slate, prior, game, now) || facts(game).status !== "scheduled")) continue;
+    if (closed) continue;
+    writeGameSnapshot(sql, seasonId, game, currentGameTerms(game, slate, prior, restored), now, game.id === voidGameId);
   }
 }
 
-export function saveSurvivorPick(sql: SqlStorage, command: Extract<PoolCommand, { type: "SaveSurvivorPick" }>, slate: PublishedNflWeek | undefined, now: string) {
+function settledCancellations(sql: SqlStorage, seasonId: string) {
+  return rows<SurvivorGame>(sql, `SELECT g.* FROM survivor_game g JOIN survivor_week w USING (season_id,week)
+    WHERE g.season_id=? AND g.prelock_cancel=1 AND w.settled_at IS NOT NULL ORDER BY g.week`, seasonId);
+}
+
+export function survivorPickScheduleStart(sql: SqlStorage, seasonId: string, week: number) {
+  return settledCancellations(sql, seasonId)[0]?.week ?? week;
+}
+
+export function saveSurvivorPick(sql: SqlStorage, command: Extract<PoolCommand, { type: "SaveSurvivorPick" }>, slates: PublishedNflWeek[], now: string) {
   const { actorId, seasonId, week, expectedRevision, teamId, gameId, commandId } = command;
   const lifecycle = survivorLifecycle(sql);
   if (!lifecycle || lifecycle.season_id !== seasonId || lifecycle.state !== "active") throw new Error("SEASON_NOT_ACTIVE");
   const round = weekFor(sql, seasonId, week);
   if (week !== lifecycle.current_week || !round?.opened_at || round.settled_at) throw new Error("SURVIVOR_WEEK_NOT_OPEN");
   if (pending(sql, seasonId).length) throw new Error("SURVIVOR_ON_HOLD");
-  if (!slate || slate.week !== week || !matchesStoredWeek(sql, seasonId, slate)) throw new Error("NFL_SCHEDULE_UNVERIFIED");
+  const slate = slates.find(slate => slate.week === week);
+  if (!slate || !matchesStoredWeek(sql, seasonId, slate)) throw new Error("NFL_SCHEDULE_UNVERIFIED");
+  // A calendar restoration can pause this downstream week before the next alarm records its hold.
+  for (const settled of settledCancellations(sql, seasonId)) {
+    const evidence = slates.find(slate => slate.week === settled.week);
+    const game = evidence?.games.find(game => game.id === settled.game_id);
+    if (!evidence || evidence.revision < settled.revision || !game) throw new Error("NFL_SCHEDULE_UNVERIFIED");
+    if (restoredBeforeLock(settled, game) && !reviewedRestoration(sql, seasonId, game)) throw new Error("SURVIVOR_ON_HOLD");
+  }
   if (!lifecycle.frozen_at) freezeSurvivorRoster(sql, lifecycle, slate, now);
   const entry = first<SurvivorEntry>(sql, "SELECT * FROM survivor_entry WHERE season_id=? AND member_id=?", seasonId, actorId);
   if (first(sql, "SELECT 1 FROM survivor_season WHERE season_id=? AND frozen_at IS NOT NULL", seasonId) && !entry) throw new Error("SURVIVOR_NO_ENTRY");
@@ -162,13 +212,15 @@ export function saveSurvivorPick(sql: SqlStorage, command: Extract<PoolCommand, 
   if (!game || (game.home !== teamId && game.away !== teamId)) throw new Error("SURVIVOR_INVALID_SELECTION");
   // A provider in-progress observation never permits late acceptance, even before an operator reviews a kickoff change.
   const storedNew = first<SurvivorGame>(sql, "SELECT * FROM survivor_game WHERE season_id=? AND game_id=?", seasonId, gameId)!;
-  if (storedNew.revealed_at !== null || survivorPickLocked(game.lockAt, now) || providerStarted(game)) throw new Error("SURVIVOR_PICK_LOCKED");
-  if (!availableOnSlate(storedNew, game, now)) throw new Error("SURVIVOR_GAME_UNAVAILABLE");
+  const newTerms = currentGameTerms(game, slate, storedNew, canRestore(storedNew, game) && !reviewedRestoration(sql, seasonId, game));
+  if (newTerms.revealed_at !== null || survivorPickLocked(newTerms.lock_at, now) || newTerms.provider_block === "started") throw new Error("SURVIVOR_PICK_LOCKED");
+  if (!survivorGameAvailable(newTerms, now)) throw new Error("SURVIVOR_GAME_UNAVAILABLE");
   if (previous) {
     const old = slate.games.find(item => item.id === previous.game_id)!;
     const stored = first<SurvivorGame>(sql, "SELECT * FROM survivor_game WHERE season_id=? AND game_id=?", seasonId, old.id)!;
-    const displacedBeforeLock = withCurrentPickTerms(stored, old).prelock_cancel || (old.status === "postponed" && old.lockAt === null);
-    if (stored.revealed_at !== null || (!displacedBeforeLock && (survivorPickLocked(old.lockAt, now) || old.provider.state === "conflict" || providerStarted(old)))) throw new Error("SURVIVOR_PICK_LOCKED");
+    const oldTerms = currentGameTerms(old, slate, stored, canRestore(stored, old) && !reviewedRestoration(sql, seasonId, old));
+    const displacedBeforeLock = oldTerms.prelock_cancel || (oldTerms.status === "postponed" && oldTerms.lock_at === null);
+    if (oldTerms.revealed_at !== null || (!displacedBeforeLock && (survivorPickLocked(oldTerms.lock_at, now) || oldTerms.provider_block !== null))) throw new Error("SURVIVOR_PICK_LOCKED");
   }
   if (first(sql, "SELECT 1 FROM survivor_grade WHERE season_id=? AND member_id=? AND team_id=? AND grade='win' AND week<?", seasonId, actorId, teamId, week)) throw new Error("SURVIVOR_TEAM_ALREADY_USED");
   const revision = expectedRevision + 1;
@@ -186,7 +238,8 @@ const gradeEqual = (a: GradeRow | undefined, b: GradeRow | undefined) => a?.grad
 function displacedPicks(sql: SqlStorage, seasonId: string) {
   return rows<{ week: number; member_id: string }>(sql, `SELECT p.week, p.member_id FROM survivor_pick p JOIN survivor_entry e USING (season_id,member_id)
     JOIN survivor_week w USING (season_id,week) JOIN survivor_game g USING (season_id,game_id) JOIN survivor_result r ON r.id=g.result_id
-    WHERE p.season_id=? AND g.prelock_cancel=1 AND r.observed_at>=w.missed_at AND p.saved_at<=r.observed_at`, seasonId);
+    WHERE p.season_id=? AND g.prelock_cancel=1 AND COALESCE(r.cancellation_effective_at,r.observed_at)>=w.missed_at
+      AND p.saved_at<=COALESCE(r.cancellation_effective_at,r.observed_at)`, seasonId);
 }
 
 /** Rebuild only the at-most-18 opened rounds. Incomplete weeks have effective grades, never winners. */
@@ -201,7 +254,8 @@ function evaluate(sql: SqlStorage, seasonId: string, excuseReinstated = false) {
   const displaced = displacedPicks(sql, seasonId);
   const displacedKeys = new Set(displaced.map(pick => gradeKey(pick.week, pick.member_id)));
   const priorMisses = new Set(excuseReinstated ? rows<{ week: number; member_id: string }>(sql,
-    "SELECT DISTINCT week, member_id FROM survivor_grade_history WHERE season_id=? AND grade='miss'", seasonId).map(row => gradeKey(row.week, row.member_id)) : []);
+    `SELECT week, member_id FROM survivor_cutoff_miss WHERE season_id=?
+      UNION SELECT week, member_id FROM survivor_grade_history WHERE season_id=? AND grade='miss'`, seasonId, seasonId).map(row => gradeKey(row.week, row.member_id)) : []);
   const newExcuses: { week: number; memberId: string }[] = [];
   const grades = new Map<string, GradeRow>();
   const priorElimination = new Map(entries.map(entry => [entry.member_id, entry.eliminated_week]));
@@ -271,9 +325,13 @@ function openHold(sql: SqlStorage, seasonId: string, week: number, kind: Survivo
   sql.exec("INSERT INTO survivor_hold (season_id,week,kind,evidence_id,prior_result_id,game_id,created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", seasonId, week, kind, result?.id ?? null, priorResultId, result?.game_id ?? null, now);
 }
 
-function storeResult(sql: SqlStorage, seasonId: string, gameId: string, version: string, source: SurvivorResultRow["source"], result: SurvivorResult, now: string) {
-  return first<SurvivorResultRow>(sql, `INSERT OR IGNORE INTO survivor_result (season_id,game_id,version,source,status,home_score,away_score,observed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, seasonId, gameId, version, source, result.status, result.homeScore, result.awayScore, now);
+function storeResult(sql: SqlStorage, seasonId: string, gameId: string, version: string, source: SurvivorResultRow["source"], result: SurvivorResult, observedAt: string, cancellationEffectiveAt: string | null = null) {
+  const inserted = first<SurvivorResultRow>(sql, `INSERT OR IGNORE INTO survivor_result (season_id,game_id,version,source,status,home_score,away_score,observed_at,cancellation_effective_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, seasonId, gameId, version, source, result.status, result.homeScore, result.awayScore, observedAt, cancellationEffectiveAt);
+  // An older backup may lack this column's evidence. Fill it only from the same source version.
+  if (!inserted && cancellationEffectiveAt !== null) sql.exec(`UPDATE survivor_result SET cancellation_effective_at=?
+    WHERE season_id=? AND game_id=? AND version=? AND cancellation_effective_at IS NULL`, cancellationEffectiveAt, seasonId, gameId, version);
+  return inserted;
 }
 
 function setResult(sql: SqlStorage, seasonId: string, gameId: string, id: number | null) {
@@ -281,7 +339,7 @@ function setResult(sql: SqlStorage, seasonId: string, gameId: string, id: number
 }
 
 const lockedLater = (sql: SqlStorage, seasonId: string, week: number, now: string) => rows<{ week: number }>(sql, `SELECT DISTINCT g.week FROM survivor_game g JOIN survivor_week w USING (season_id,week)
-  WHERE g.season_id=? AND g.week>? AND w.opened_at IS NOT NULL AND g.prelock_cancel=0 AND (g.lock_at<=? OR g.revealed_at IS NOT NULL)`, seasonId, week, now).map(row => row.week);
+  WHERE g.season_id=? AND g.week>? AND w.opened_at IS NOT NULL AND g.prelock_cancel=0 AND (g.lock_at<=? OR g.revealed_at IS NOT NULL OR g.provider_block='started')`, seasonId, week, now).map(row => row.week);
 
 function observeResult(sql: SqlStorage, lifecycle: SurvivorLifecycle, game: SurvivorGame, result: SurvivorResultRow, now: string) {
   const { season_id: seasonId } = lifecycle;
@@ -307,18 +365,41 @@ function missWindow(games: SurvivorGame[], floor: string, now: string) {
   const possible = games.filter(game => !game.prelock_cancel && (game.lock_at === null || game.lock_at > floor));
   const uncertain = games.some(game => game.prelock_cancel && game.result_id === null) ||
     possible.some(game => game.result_id === null && (game.lock_at === null || (game.status === "postponed" && game.lock_at > now)));
-  const last = possible.filter(game => (game.status === "scheduled" && game.result_id === null) || game.revealed_at !== null).flatMap(game => game.lock_at ?? []).sort().at(-1);
+  const last = possible.filter(game => survivorGameAvailable(game, floor) || (game.revealed_at !== null && game.revealed_at <= now))
+    .flatMap(game => game.lock_at ?? []).sort().at(-1);
   return { uncertain, last };
 }
 
+const pausesAllWeeks = (hold: SurvivorHold) => hold.kind === "correction_review" || hold.kind === "schedule_restoration";
+
 function reviewStartedAt(sql: SqlStorage, seasonId: string, holds: SurvivorHold[]) {
-  let start = holds.filter(hold => hold.kind === "correction_review").map(hold => hold.created_at).sort()[0];
+  let start = holds.filter(pausesAllWeeks).map(hold => hold.created_at).sort()[0];
   // A resolved review can be the start of the same uninterrupted submission pause.
   for (const review of rows<{ created_at: string; resolved_at: string }>(sql, `SELECT created_at, resolved_at FROM survivor_hold
-    WHERE season_id=? AND kind='correction_review' AND created_at<resolved_at ORDER BY created_at DESC`, seasonId)) {
+    WHERE season_id=? AND kind IN ('correction_review','schedule_restoration') AND created_at<resolved_at ORDER BY created_at DESC`, seasonId)) {
     if (review.created_at < start && review.resolved_at >= start) start = review.created_at;
   }
   return start;
+}
+
+function captureMissCutoff(sql: SqlStorage, lifecycle: SurvivorLifecycle, current: SurvivorWeek, games: SurvivorGame[], holds: SurvivorHold[], now: string) {
+  const seasonId = lifecycle.season_id;
+  if (lifecycle.state !== "active" || current.settled_at || current.missed_at || current.waived || holds.some(hold => !pausesAllWeeks(hold) && hold.week === current.week)) return;
+  const { uncertain, last } = missWindow(games, current.miss_floor ?? current.opened_at ?? now, now);
+  const underReview = holds.some(pausesAllWeeks);
+  if (uncertain) return;
+  if (last && last <= now && (!underReview || last <= reviewStartedAt(sql, seasonId, holds))) {
+    sql.exec("UPDATE survivor_week SET missed_at=? WHERE season_id=? AND week=?", last, seasonId, current.week);
+    // Capture genuine absences under the results in force at cutoff. A pending review may hide the grade or later change eligibility.
+    for (const grade of evaluate(sql, seasonId).grades.values()) if (grade.week === current.week && grade.grade === "miss") {
+      sql.exec("INSERT OR IGNORE INTO survivor_cutoff_miss VALUES (?, ?, ?, ?)", seasonId, current.week, grade.member_id, last);
+    }
+  } else if (!last && !underReview) {
+    const submitted = new Set(rows<{ member_id: string }>(sql, `SELECT p.member_id FROM survivor_pick p JOIN survivor_game g USING (season_id,game_id)
+      WHERE p.season_id=? AND p.week=? AND g.prelock_cancel=0`, seasonId, current.week).map(row => row.member_id));
+    const entering = evaluate(sql, seasonId).rounds.at(-1)?.entering ?? [];
+    if (!lifecycle.frozen_at || entering.some(id => !submitted.has(id))) openHold(sql, seasonId, current.week, "no_eligible_games", now);
+  }
 }
 
 /** Advance one round, with no provider work inside the transaction. */
@@ -329,21 +410,9 @@ export function advanceSurvivor(sql: SqlStorage, lifecycle: SurvivorLifecycle, n
   const nextGames = next ? gamesFor(sql, seasonId, next.week) : [];
   const nextFirst = nextGames.filter(game => !game.prelock_cancel).flatMap(game => game.lock_at ?? []).sort()[0];
   const games = gamesFor(sql, seasonId, current.week);
+  captureMissCutoff(sql, lifecycle, current, games, pending(sql, seasonId), now);
   let holds = pending(sql, seasonId);
-  const blockCurrent = holds.some(hold => hold.kind === "correction_review" || hold.week === current.week);
-  if (lifecycle.state === "active" && !current.settled_at && !blockCurrent && !current.missed_at && !current.waived) {
-    const { uncertain, last } = missWindow(games, current.miss_floor ?? current.opened_at ?? now, now);
-    if (!uncertain && !last) {
-      const submitted = new Set(rows<{ member_id: string }>(sql, `SELECT p.member_id FROM survivor_pick p JOIN survivor_game g USING (season_id,game_id)
-        WHERE p.season_id=? AND p.week=? AND g.prelock_cancel=0`, seasonId, current.week).map(row => row.member_id));
-      const entering = evaluate(sql, seasonId).rounds.at(-1)?.entering ?? [];
-      if (!lifecycle.frozen_at || entering.some(id => !submitted.has(id))) openHold(sql, seasonId, current.week, "no_eligible_games", now);
-    } else if (!uncertain && last && last <= now) {
-      sql.exec("UPDATE survivor_week SET missed_at=? WHERE season_id=? AND week=?", last, seasonId, current.week);
-    }
-  }
-  holds = pending(sql, seasonId);
-  if ((!reviewCommandId && lifecycle.state === "closed") || holds.some(hold => hold.kind === "correction_review")) return false;
+  if ((!reviewCommandId && lifecycle.state === "closed") || holds.some(pausesAllWeeks)) return false;
   const computed = evaluate(sql, seasonId, Boolean(reviewCommandId));
   if (reviewCommandId) for (const { week, memberId } of computed.newExcuses) {
     sql.exec("INSERT OR IGNORE INTO survivor_excused VALUES (?, ?, ?, ?)", seasonId, week, memberId, reviewCommandId);
@@ -393,7 +462,7 @@ export function advanceSurvivor(sql: SqlStorage, lifecycle: SurvivorLifecycle, n
       if (future || next.waived) {
         sql.exec("UPDATE survivor_week SET opened_at=?, miss_floor=? WHERE season_id=? AND week=?", now, now, seasonId, next.week);
         sql.exec("UPDATE survivor_season SET current_week=? WHERE season_id=?", next.week, seasonId);
-      } else if (nextGames.every(game => terminal(game.status) || (game.status === "scheduled" && game.lock_at !== null && game.lock_at <= now))) openHold(sql, seasonId, next.week, "no_eligible_games", now);
+      } else openHold(sql, seasonId, next.week, "no_eligible_games", now);
     }
   }
   return lifecycle.state === "closed";
@@ -405,7 +474,7 @@ export function applySurvivorObservations(sql: SqlStorage, lifecycle: SurvivorLi
   const newest = slates[0]?.revision;
   const local = first<{ revision: number | null }>(sql, "SELECT MAX(revision) AS revision FROM survivor_game WHERE season_id=?", seasonId)?.revision;
   if (!newest || (local != null && newest < local)) return false;
-  if (lifecycle.state === "active") for (const slate of slates) snapshotWeek(sql, seasonId, slate, now);
+  for (const slate of slates) snapshotWeek(sql, seasonId, slate, now, undefined, lifecycle.state === "closed");
   if (lifecycle.state === "active" && !lifecycle.frozen_at) freezeSurvivorRoster(sql, lifecycle, slates.find(slate => slate.week === 1), now);
   const actual = survivorLifecycle(sql)!;
   const games = new Map(rows<SurvivorGame>(sql, "SELECT * FROM survivor_game WHERE season_id=?", seasonId).map(game => [game.game_id, game]));
@@ -413,18 +482,20 @@ export function applySurvivorObservations(sql: SqlStorage, lifecycle: SurvivorLi
   for (const slate of slates) for (const source of slate.games) {
     const game = games.get(source.id);
     if (!game) continue;
-    const { status, provider, prelockCancel } = facts(source);
+    const { status, provider, prelockCancel, cancelledAt } = facts(source);
     const observed = source.providerEventId && versions.get(source.providerEventId);
     let evidence: SurvivorResultRow | undefined;
     if (terminal(source.status) && (prelockCancel || (game.lock_at !== null && game.lock_at <= now))) {
       // The same reviewed void across revisions is one observation; an unrelated mapping update cannot regrade it.
       const last = first<SurvivorResultRow>(sql, "SELECT * FROM survivor_result WHERE season_id=? AND game_id=? ORDER BY id DESC LIMIT 1", seasonId, game.game_id);
-      if (last?.source !== "schedule" || last.status !== status || last.observed_at !== source.statusSince) evidence = storeResult(sql, seasonId, game.game_id, `schedule:${slate.revision}:${status}`, "schedule", { status: source.status, homeScore: null, awayScore: null }, source.statusSince);
+      if (last?.source !== "schedule" || last.status !== status || last.observed_at !== source.statusSince) {
+        evidence = storeResult(sql, seasonId, game.game_id, `schedule:${slate.revision}:${status}`, "schedule", { status: source.status, homeScore: null, awayScore: null }, source.statusSince, cancelledAt);
+      }
     } else if (observed && provider && observed.correctionVersion === provider.correctionVersion && observed.status === provider.status &&
       observed.league === "nfl" && observed.postseason === false && provider.finalizedAt !== null && provider.observedAt <= now &&
       (prelockCancel || (terminal(observed.status) && game.lock_at !== null && game.lock_at <= now) || (game.kickoff !== null && game.kickoff <= now && game.revealed_at !== null)) &&
       gradeSurvivorPick("home", observed) !== null) {
-      evidence = storeResult(sql, seasonId, game.game_id, `provider:${observed.eventId}:${observed.correctionVersion}`, "provider", observed, provider.observedAt);
+      evidence = storeResult(sql, seasonId, game.game_id, `provider:${observed.eventId}:${observed.correctionVersion}`, "provider", observed, provider.observedAt, cancelledAt);
     }
     if (evidence) observeResult(sql, actual, game, evidence, now);
   }
@@ -436,6 +507,7 @@ export function resolveSurvivorHold(sql: SqlStorage, command: Extract<PoolComman
   const { seasonId, actorId, resolution, commandId } = command;
   const lifecycle = survivorLifecycle(sql);
   if (!lifecycle || lifecycle.season_id !== seasonId) throw new Error("SURVIVOR_SEASON_IMMUTABLE");
+  let reopenedSeason = false;
   const localRevision = first<{ revision: number | null }>(sql, "SELECT MAX(revision) AS revision FROM survivor_game WHERE season_id=?", seasonId)?.revision;
   const lastWeek = Math.min(SURVIVOR_LAST_WEEK, lifecycle.current_week + 1);
   // Do not use older evidence if an alarm or another command refreshed the pool during the D1 read.
@@ -443,8 +515,12 @@ export function resolveSurvivorHold(sql: SqlStorage, command: Extract<PoolComman
     throw new Error("NFL_SCHEDULE_UNVERIFIED");
   }
   const voidGameId = resolution.action === "record_result" && terminal(resolution.result.status) ? resolution.gameId : undefined;
-  for (const slate of slates) snapshotWeek(sql, seasonId, slate, now, voidGameId);
+  for (const slate of slates) snapshotWeek(sql, seasonId, slate, now, voidGameId, lifecycle.state === "closed");
   const holds = pending(sql, seasonId);
+  const current = weekFor(sql, seasonId, lifecycle.current_week)!;
+  if (holds.some(pausesAllWeeks) || resolution.action === "record_result") {
+    captureMissCutoff(sql, lifecycle, current, gamesFor(sql, seasonId, current.week), holds, now);
+  }
   let review = false;
   if (resolution.action === "record_result") {
     const game = first<SurvivorGame>(sql, "SELECT * FROM survivor_game WHERE season_id=? AND game_id=?", seasonId, resolution.gameId);
@@ -453,7 +529,7 @@ export function resolveSurvivorHold(sql: SqlStorage, command: Extract<PoolComman
     if (resolution.result.status === "final" && game.revealed_at === null) throw new Error("SURVIVOR_GAME_NOT_STARTED");
     if (game.result_id !== resolution.expectedResultId) throw new Error("SURVIVOR_RESULT_STALE");
     if (holds.some(hold => hold.kind === "correction_review" && hold.game_id === game.game_id)) throw new Error("SURVIVOR_REVIEW_PENDING");
-    const result = storeResult(sql, seasonId, game.game_id, `commissioner:${commandId}`, "commissioner", resolution.result, now)!;
+    const result = storeResult(sql, seasonId, game.game_id, `commissioner:${commandId}`, "commissioner", resolution.result, now, terminal(resolution.result.status) ? now : null)!;
     setResult(sql, seasonId, game.game_id, result.id);
     sql.exec("INSERT INTO survivor_hold (season_id,week,kind,evidence_id,prior_result_id,game_id,created_at,resolved_at,actor_id,disposition,reason,command_id) VALUES (?, ?, 'correction_review', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       seasonId, game.week, result.id, game.result_id, game.game_id, now, now, actorId, resolution.action, resolution.reason, commandId);
@@ -471,15 +547,34 @@ export function resolveSurvivorHold(sql: SqlStorage, command: Extract<PoolComman
       // Resolving the newest review subsumes earlier evidence, without deleting any proposed result.
       sql.exec(`UPDATE survivor_hold SET resolved_at=?, actor_id=?, disposition='superseded', reason=?, command_id=?
         WHERE season_id=? AND game_id=? AND kind='correction_review' AND id<? AND resolved_at IS NULL`, now, actorId, resolution.reason, commandId, seasonId, hold.game_id, hold.id);
+    } else if (hold.kind === "schedule_restoration" && (resolution.action === "apply_correction" || resolution.action === "keep_result")) {
+      if (resolution.action === "apply_correction") {
+        const slate = slates[hold.week - 1];
+        const incoming = slate.games.find(game => game.id === hold.game_id);
+        const stored = gamesFor(sql, seasonId, hold.week).find(game => game.game_id === hold.game_id);
+        if (!incoming || !stored || hold.prior_result_id !== stored.result_id || hold.schedule_revision !== incoming.statusSinceRevision || !restoredBeforeLock(stored, incoming)) throw new Error("SURVIVOR_RESULT_STALE");
+        if (lockedLater(sql, seasonId, hold.week, now).length) throw new Error("SURVIVOR_RESTORATION_DOWNSTREAM_LOCKED");
+        if (incoming.provider.state === "conflict" || facts(incoming).status !== "scheduled") throw new Error("SURVIVOR_SCHEDULE_CONFLICT");
+        writeGameSnapshot(sql, seasonId, incoming, currentGameTerms(incoming, slate, stored, true), now);
+        sql.exec("UPDATE survivor_week SET settled_at=NULL WHERE season_id=? AND week=?", seasonId, hold.week);
+        // Unplayed later rounds can open again through ordinary advancement. Their picks and grade history are not deleted.
+        const rewindTo = Math.min(lifecycle.current_week, hold.week);
+        sql.exec("UPDATE survivor_week SET opened_at=NULL, settled_at=NULL, missed_at=NULL, miss_floor=NULL WHERE season_id=? AND week>?", seasonId, rewindTo);
+        sql.exec("UPDATE survivor_season SET current_week=? WHERE season_id=?", rewindTo, seasonId);
+        if (lifecycle.state === "closed") {
+          sql.exec("UPDATE survivor_entry SET winner=0 WHERE season_id=? AND winner=1", seasonId);
+          sql.exec("UPDATE season SET state='active', closed_at=NULL, close_reason=NULL WHERE id=?", seasonId);
+          sql.exec("UPDATE pool SET active_season_id=?", seasonId);
+          reopenedSeason = true;
+        }
+      }
+      sql.exec(`UPDATE survivor_hold SET resolved_at=?, actor_id=?, disposition='superseded', reason=?, command_id=?
+        WHERE season_id=? AND game_id=? AND kind='schedule_restoration' AND id<? AND resolved_at IS NULL`, now, actorId, resolution.reason, commandId, seasonId, hold.game_id, hold.id);
+      review = true;
     } else if (hold.kind === "delayed_results" && resolution.action === "acknowledge_delay") {
-      if (!weekFor(sql, seasonId, hold.week - 1)?.settled_at || holds.some(other => other.kind === "correction_review")) throw new Error("SURVIVOR_RESULTS_UNRESOLVED");
+      if (!weekFor(sql, seasonId, hold.week - 1)?.settled_at || holds.some(pausesAllWeeks)) throw new Error("SURVIVOR_RESULTS_UNRESOLVED");
     } else if (hold.kind === "no_eligible_games" && (resolution.action === "waive_misses" || resolution.action === "resume_week")) {
-      const slate = slates[hold.week - 1];
-      const stored = new Map(gamesFor(sql, seasonId, hold.week).map(game => [game.game_id, game]));
-      const future = slate.games.some(game => {
-        const terms = stored.get(game.id);
-        return terms && availableOnSlate(terms, game, now);
-      });
+      const future = gamesFor(sql, seasonId, hold.week).some(game => survivorGameAvailable(game, now));
       if (resolution.action === "resume_week") {
         if (!future) throw new Error("SURVIVOR_NO_ELIGIBLE_GAMES");
         sql.exec("UPDATE survivor_week SET miss_floor=?, missed_at=NULL WHERE season_id=? AND week=?", now, seasonId, hold.week);
@@ -495,9 +590,10 @@ export function resolveSurvivorHold(sql: SqlStorage, command: Extract<PoolComman
     } else throw new Error("SURVIVOR_INVALID_RESOLUTION");
     sql.exec("UPDATE survivor_hold SET resolved_at=?, actor_id=?, disposition=?, reason=?, command_id=? WHERE id=?", now, actorId, resolution.action, resolution.reason, commandId, hold.id);
   }
-  const pendingReview = pending(sql, seasonId).some(hold => hold.kind === "correction_review");
-  if (holds.some(hold => hold.kind === "correction_review") && !pendingReview) {
-    const week = weekFor(sql, seasonId, lifecycle.current_week)!;
+  const updated = survivorLifecycle(sql)!;
+  const pendingReview = pending(sql, seasonId).some(pausesAllWeeks);
+  if (holds.some(pausesAllWeeks) && !pendingReview) {
+    const week = weekFor(sql, seasonId, updated.current_week)!;
     if (!week.settled_at && !week.missed_at) {
       const { last } = missWindow(gamesFor(sql, seasonId, week.week), week.miss_floor ?? week.opened_at ?? now, now);
       if (last && last > reviewStartedAt(sql, seasonId, holds)) {
@@ -505,5 +601,6 @@ export function resolveSurvivorHold(sql: SqlStorage, command: Extract<PoolComman
       }
     }
   }
-  return advanceSurvivor(sql, lifecycle, now, review ? commandId : undefined);
+  const advanced = advanceSurvivor(sql, updated, now, review ? commandId : undefined);
+  return reopenedSeason || advanced;
 }

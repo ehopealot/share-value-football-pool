@@ -1,5 +1,5 @@
 import { readPublishedNflWeeks, type NflScheduleSource, type PublishedNflWeek } from "../odds/nfl-schedule";
-import { freezeSurvivorRoster, openSurvivorSeason, resolveSurvivorHold, saveSurvivorPick, survivorLifecycle } from "./pick-commands";
+import { freezeSurvivorRoster, openSurvivorSeason, resolveSurvivorHold, saveSurvivorPick, survivorLifecycle, survivorPickScheduleStart } from "./pick-commands";
 import { nextSurvivorDeadline } from "./scheduling";
 import { migrateAdditivePoolStorage, migratePoolStorage, poolSchema } from "./schema";
 import { authenticatePoolSecret, hashPoolPassword, verifyPoolPassword } from "../security/pool-password";
@@ -209,7 +209,8 @@ export class PoolDO {
     } else if (command.type === "SaveSurvivorPick") {
       if (lifecycle?.season_id !== command.seasonId || lifecycle.state !== "active" || lifecycle.current_week !== command.week) return [];
       year = lifecycle.nfl_season_year;
-      firstWeek = lastWeek = lifecycle.current_week;
+      lastWeek = lifecycle.current_week;
+      firstWeek = survivorPickScheduleStart(sql, lifecycle.season_id, lastWeek);
     } else if (command.type === "ResolveSurvivorHold") {
       if (lifecycle?.season_id !== command.seasonId) return [];
       year = lifecycle.nfl_season_year;
@@ -357,7 +358,7 @@ export class PoolDO {
     if (command.type === "ReadSurvivorWeek") return shapeSurvivorWeek(sql, command.seasonId, command.week, command.actorId, String(pool.command_version), this.contestTime().toISOString());
     if (command.type === "ReadSurvivorExport") return memberSurvivorAuditExport(sql, command.seasonId, String(pool.command_version), this.contestTime().toISOString());
     if (command.type === "SaveSurvivorPick") {
-      const result = saveSurvivorPick(sql, command, slates[0], this.contestTime().toISOString());
+      const result = saveSurvivorPick(sql, command, slates, this.contestTime().toISOString());
       return { ...result, commandVersion: String(pool.command_version) };
     }
     if (command.type === "ReadPoolView") return this.readPool(sql, command.actorId, String(pool.command_version), pool.active_season_id);

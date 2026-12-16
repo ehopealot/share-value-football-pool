@@ -12,7 +12,8 @@ export const latestSurvivorSeason = (view: ReadSurvivorPoolView) => view.activeS
 export const survivorMatchup = (game: SurvivorGame) => `${game.awayTeamName} at ${game.homeTeamName}`;
 export const survivorTeamLabel = (game: SurvivorGame | undefined, teamId: Parameters<typeof nflTeamName>[0]) => game?.homeTeamId === teamId ? game.homeTeamName : game?.awayTeamId === teamId ? game.awayTeamName : nflTeamName(teamId);
 export const survivorGradeLabel = { win: "Win", loss: "Loss", tie: "Tie", void: "Void", miss: "No pick", ineligible: "Ineligible pick", excused: "Excused" } as const;
-export const survivorHoldLabel = { correction_review: "Result correction review", delayed_results: "Delayed results", no_eligible_games: "No eligible games" } as const;
+export const survivorHoldLabel = { correction_review: "Result correction review", schedule_restoration: "Restored game under review", delayed_results: "Delayed results", no_eligible_games: "No eligible games" } as const;
+export const survivorRestorationPolicy = "A restored game can reopen a settled week only before any later week locks a game. After a later lock, the settled result stays in place.";
 export const survivorActionLabel = { record_result: "Record official result", apply_correction: "Apply correction", keep_result: "Keep current result", acknowledge_delay: "Acknowledge delay", waive_misses: "Waive missed picks", resume_week: "Resume week", superseded: "Superseded" } as const;
 export const survivorResultLabel = (result: NonNullable<SurvivorGame["result"]>["result"]) => result.status === "final" ? `${result.awayScore}–${result.homeScore} final (away–home)` : result.status === "cancelled" ? "Canceled (void)" : "No contest (void)";
 export const parseSurvivorWeek = (week?: string) => /^(?:[1-9]|1[0-8])$/.test(week ?? "") ? Number(week) : undefined;
