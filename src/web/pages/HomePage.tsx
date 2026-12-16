@@ -48,7 +48,7 @@ export function HomePage() {
     <div className="guest-home">
       <div className="guest-intro">
         <div>
-          <h1>Private football pool</h1>
+          <h1>Your football pool</h1>
           <ErrorSummary message={error}/>
           <p>Play against friends, family or coworkers all season long. Make your NFL and college football picks and see where you stand after the games.</p>
           <div className="guest-actions">
