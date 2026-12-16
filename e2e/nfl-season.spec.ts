@@ -17,6 +17,7 @@ type WeekReport = {
   week: number;
   comparison: "incomplete" | "passed";
   steps: Array<{ at: string; visibleGames: number; finals: number; weekFinals: number; canonicalDigest: string }>;
+  scheduleDigest?: string;
   finalEvidence?: { events: ReplayEvidence["events"]; offers: ReplayEvidence["offers"] };
 };
 type ReplayReport = { scope: string; outboxDeadline?: string; weeks: WeekReport[] };
@@ -80,7 +81,7 @@ test.use({ trace: "retain-on-failure" });
 test("NFL season replay harness smoke: 18 weeks of canonical inputs and controlled time", async ({ browser, reports, runNflSeasonWorker }) => {
   test.setTimeout(360_000);
   for (const run of [1, 2]) {
-    const report: ReplayReport = { scope: "Phase 0 canonical feed, odds UI and registered outbox alarm; no NFL pool format exercised", weeks: [] };
+    const report: ReplayReport = { scope: "Phase 0 canonical feed, odds UI and registered outbox alarm; Phase 1B published calendar; no NFL pool format exercised", weeks: [] };
     reports.push(report);
     await test.step(`Fresh replay ${run}`, async () => {
       await runNflSeasonWorker(async ({ baseURL }) => {
@@ -93,6 +94,13 @@ test("NFL season replay harness smoke: 18 weeks of canonical inputs and controll
           const start = weeks[0].publishAt;
           expect(await replay.evidence()).toMatchObject({ events: [], offers: [], lastSuccessAt: null });
           await replay.advance(start);
+          expect(await replay.publishSchedule()).toEqual({ published: true });
+          for (const week of weeks) {
+            const slate = await replay.schedule(week.number);
+            expect(gameIds(slate.games), `advance calendar Week ${week.number}`).toEqual(gameIds(week.games));
+            expect(slate.games.every(game => game.status === "scheduled" && game.provider.state === "unmapped")).toBe(true);
+          }
+          expect(await replay.evidence()).toMatchObject({ events: [], offers: [], lastSuccessAt: null });
           await signInAndCreatePool(page, baseURL);
           const deadline = shift(start, 1_000); // the application's post-command drain grace
           const alarm = { poolSlug, deadline };
@@ -140,6 +148,15 @@ test("NFL season replay harness smoke: 18 weeks of canonical inputs and controll
                 expect(memberships.memberships.map(({ slug, role }) => ({ slug, role }))).toEqual([{ slug: poolSlug, role: "commissioner" }]);
               }
               if (asOf === week.publishAt) {
+                expect(await replay.publishSchedule(week.number)).toEqual({ published: true });
+                const slate = await replay.schedule(week.number);
+                expect(slate).toMatchObject({ seasonYear: 2026, week: week.number, revision: week.number + 1 });
+                expect(gameIds(slate.games), `mapped calendar Week ${week.number}`).toEqual(gameIds(week.games));
+                for (const game of week.games) expect(slate.games.find(({ id }) => id === game.id)).toMatchObject({
+                  home: game.home, away: game.away, kickoff: game.kickoff, lockAt: game.kickoff, status: "scheduled", providerEventId: game.id,
+                  provider: { state: "observed", status: "scheduled", correctionVersion: "0" }
+                });
+                weekReport.scheduleDigest = createHash("sha256").update(JSON.stringify(slate)).digest("hex");
                 const response = await readJson<{ offers: Array<{ eventId: string }>; feed: { status: string; lastSuccessAt: string } }>(await context.request.get(`${baseURL}/api/p/${poolSlug}/odds`));
                 expect(response.offers.map(offer => offer.eventId).sort(), `NFL week ${week.number} app odds board`).toEqual(gameIds(week.games));
                 expect(response.feed).toMatchObject({ status: "current", lastSuccessAt: asOf });

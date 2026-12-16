@@ -3,6 +3,8 @@ import { beforeEach, expect, it } from "vitest";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
 import pollGeneration from "../../src/db/migrations/0002_odds_poll_generation.sql?raw";
 import { poolFormatMigration } from "../fixtures/pool-format-migration";
+import { nflScheduleMigration } from "../fixtures/nfl-schedule-migration";
+import type { PublishedNflWeek } from "../../src/odds/nfl-schedule";
 import worker from "../../src/index.local";
 import { replaySnapshot } from "../../e2e/fixtures/nfl-season/feed";
 import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
@@ -31,8 +33,8 @@ const publish = async (currentTime: string, observations?: readonly ReplayObserv
 };
 
 beforeEach(async () => {
-  await applyD1Migrations(db, [...[migration, pollGeneration].map((sql, index) => ({ name: `replay-${index}`, queries: sql.split(";\n").filter(Boolean) })), poolFormatMigration]);
-  await db.exec("DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; DELETE FROM odds_ingestion; DELETE FROM odds_league_poll; DELETE FROM market_offer; DELETE FROM sports_event;");
+  await applyD1Migrations(db, [...[migration, pollGeneration].map((sql, index) => ({ name: `replay-${index}`, queries: sql.split(";\n").filter(Boolean) })), poolFormatMigration, nflScheduleMigration]);
+  await db.exec("DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; DELETE FROM nfl_schedule_game_revision; DELETE FROM nfl_schedule_revision; DELETE FROM odds_ingestion; DELETE FROM odds_league_poll; DELETE FROM market_offer; DELETE FROM sports_event;");
 });
 
 it("opts in at startup, rejects unsafe or partial snapshots, and ingests exact as-of sports facts", async () => {
@@ -65,6 +67,36 @@ it("opts in at startup, rejects unsafe or partial snapshots, and ingests exact a
   expect(evidence.events).toContainEqual({ eventId: opener.id, startsAt: opener.kickoff, homeTeam: opener.home, awayTeam: opener.away, status: "final", homeScore: 17, awayScore: 21, finalizedAt: openerFinal.at, correctionVersion: "1", omittedAt: null });
   expect(evidence.offers).toContainEqual({ eventId: opener.id, market: "spread", canonicalBook: "DraftKings", retrievedAt: weeks[1].publishAt, offerVersion: `${opener.id}:spread:${weeks[1].publishAt}`, policyVersion: "CANONICAL_BOOKS_2026_V1", outcomes: [{ name: opener.home, price: -110, point: -2.5 }, { name: opener.away, price: -110, point: 2.5 }] });
 });
+
+it("publishes the fixture calendar separately from provider snapshots and only links observed weeks", async () => {
+  const firstWeek = weeks[0];
+  await advance(firstWeek.publishAt);
+  const calendar = async (week: number) => await (await replay(`schedule/${week}`)).json() as PublishedNflWeek;
+  expect((await replay("schedule/18")).status).toBe(404);
+  expect((await replay("schedule", { phase: "regular", games: [] })).status).toBe(400);
+  expect((await replay("schedule", {})).status).toBe(200);
+  expect(await calendar(18)).toMatchObject({ week: 18, revision: 1, publishedAt: firstWeek.publishAt });
+  expect((await calendar(18)).games.map(game => game.id).sort()).toEqual(weeks[17].games.map(game => game.id).sort());
+  expect((await calendar(18)).games.every(game => game.status === "scheduled" && game.provider.state === "unmapped")).toBe(true);
+  expect(await (await replay("evidence")).json()).toMatchObject({ events: [], offers: [] });
+  expect((await replay("schedule", { throughWeek: 1 })).status).toBe(409);
+  await publish(firstWeek.publishAt);
+  expect((await calendar(1)).games.every(game => game.provider.state === "unmapped")).toBe(true);
+  expect(await (await replay("schedule", { throughWeek: 1 })).json()).toEqual({ published: true });
+  expect(await (await replay("schedule", { throughWeek: 1 })).json()).toEqual({ published: false });
+  expect((await replay("schedule", { throughWeek: 2 })).status).toBe(409);
+  expect((await calendar(1)).games.every(game => game.provider.state === "observed")).toBe(true);
+  expect((await calendar(18)).games.every(game => game.provider.state === "unmapped")).toBe(true);
+  for (const week of weeks.slice(1)) {
+    await publish(week.publishAt);
+    expect(await (await replay("schedule", { throughWeek: week.number })).json()).toEqual({ published: true });
+    const slate = await calendar(week.number);
+    expect(slate.revision).toBe(week.number + 1);
+    expect(slate.games.map(game => game.providerEventId).sort()).toEqual(week.games.map(game => game.id).sort());
+    expect(slate.games.every(game => game.provider.state === "observed" && game.provider.status === "scheduled")).toBe(true);
+  }
+  expect((await call("/__local-test/nfl-replay/schedule", {}, {}, "http://not-loopback.test")).status).toBe(404);
+}, 30_000);
 
 it("only drains actual registered alarms, refusing a missing required deadline without running pending work", async () => {
   const slug = "replay-negative";

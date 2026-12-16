@@ -47,6 +47,8 @@ The [isolated recovery drill runbook](restore-drill-runbook.md) remains runbook-
 
 The odds adapter records poll observations and respects configured freshness windows. Provider errors, quota backoff, and no-offer states are visible to members as concise feed status. Do not expose provider API keys, raw provider credentials, or hidden wager selections in logs, screenshots, or support material.
 
+The [reviewed NFL schedule runbook](nfl-schedule-import.md) is the independent regular-season calendar path. Do not use odds availability as evidence of an official week, or interpret an unresolved provider mapping as a void. Production Survivor creation remains disabled.
+
 ### Deferred residual: cross-league event-ID conflicts (PR #112, P2)
 
 Per-event identity isolation assumes a provider event ID remains in its stored league. If an existing NFL ID reappears with conflicting teams in a poll of **only NCAAF** (or vice versa), ingestion rejects the incoming event, but omission cleanup visits only the polled league. The original event's offers and availability can therefore remain visible and quoteable while the successful poll clears the global provider error. Existing freshness and placement checks still apply, but they do not guarantee immediate isolation of this cross-league case.

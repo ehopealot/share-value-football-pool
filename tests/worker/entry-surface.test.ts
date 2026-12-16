@@ -324,7 +324,7 @@ describe("production entrypoint composition", () => {
     const origin = "http://127.0.0.1";
     const productionEnv = { ...env as unknown as Env, BETTER_AUTH_SECRET: "test-only-auth-secret-that-is-long-enough", RESEND_API_KEY: "not-a-real-resend-key", NFL_SEASON_REPLAY: "1" };
     const stub = bindings.POOL_DO.get(bindings.POOL_DO.idFromName("production-no-replay"));
-    for (const [method, path] of [["GET", "evidence"], ["POST", "time"], ["POST", "feed"], ["GET", "alarms"], ["POST", "alarms"]]) {
+    for (const [method, path] of [["GET", "evidence"], ["POST", "time"], ["POST", "feed"], ["POST", "schedule"], ["GET", "schedule/1"], ["GET", "alarms"], ["POST", "alarms"]]) {
       const url = `${origin}/__local-test/nfl-replay/${path}`;
       expect((await worker.fetch!(new Request(url, { method }) as Parameters<NonNullable<typeof worker.fetch>>[0], productionEnv, {} as ExecutionContext)).status).toBe(404);
     }

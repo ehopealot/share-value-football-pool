@@ -1,0 +1,191 @@
+import type { D1Database } from "@cloudflare/workers-types";
+import { z } from "zod";
+import { NFL_REPLAY_CLOCK_KEY } from "../platform/local-replay-clock";
+import { providerStatus } from "../contracts/provider";
+
+// Stable franchise IDs, not provider display names. A new provider spelling must be reviewed here before mapping it.
+const franchises = {
+  ARI: "Arizona Cardinals", ATL: "Atlanta Falcons", BAL: "Baltimore Ravens", BUF: "Buffalo Bills",
+  CAR: "Carolina Panthers", CHI: "Chicago Bears", CIN: "Cincinnati Bengals", CLE: "Cleveland Browns",
+  DAL: "Dallas Cowboys", DEN: "Denver Broncos", DET: "Detroit Lions", GB: "Green Bay Packers",
+  HOU: "Houston Texans", IND: "Indianapolis Colts", JAX: "Jacksonville Jaguars", KC: "Kansas City Chiefs",
+  LAC: "Los Angeles Chargers", LAR: "Los Angeles Rams", LV: "Las Vegas Raiders", MIA: "Miami Dolphins",
+  MIN: "Minnesota Vikings", NE: "New England Patriots", NO: "New Orleans Saints", NYG: "New York Giants",
+  NYJ: "New York Jets", PHI: "Philadelphia Eagles", PIT: "Pittsburgh Steelers", SEA: "Seattle Seahawks",
+  SF: "San Francisco 49ers", TB: "Tampa Bay Buccaneers", TEN: "Tennessee Titans", WAS: "Washington Commanders"
+} as const;
+export type NflTeamId = keyof typeof franchises;
+const isTeam = (id: string): id is NflTeamId => Object.hasOwn(franchises, id);
+const team = z.string().refine(isTeam, "Unknown NFL team ID");
+const gameId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+const weekNumber = z.number().int().min(1).max(18);
+const scheduleStatus = z.enum(["scheduled", "postponed", "cancelled", "no_contest"]);
+const timestamp = z.string().datetime().refine(value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value,
+  "Use a canonical UTC kickoff with milliseconds");
+const reviewText = z.string().trim().min(1).max(300).regex(/^[^\x00-\x1f\x7f]+$/);
+const manifest = z.object({
+  seasonYear: z.number().int().min(1920).max(9999),
+  phase: z.literal("regular"),
+  revision: z.number().int().positive().safe(),
+  review: z.object({ reference: reviewText, reviewer: reviewText, reason: reviewText }).strict(),
+  weeks: z.array(z.object({ week: weekNumber, gameIds: z.array(gameId).min(1).max(16) }).strict()).length(18),
+  games: z.array(z.object({
+    id: gameId, week: weekNumber, home: team, away: team, kickoff: timestamp.nullable(),
+    status: scheduleStatus, providerEventId: gameId.nullable()
+  }).strict()).length(272)
+}).strict();
+
+export type NflScheduleSource = "reviewed" | "replay";
+export type NflScheduleImport = z.input<typeof manifest>;
+type Review = NflScheduleImport["review"];
+type ScheduleGameStatus = z.infer<typeof scheduleStatus>;
+const syntheticId = (id: string) => /^(?:sim|local|synthetic)[-_]/i.test(id);
+const compareId = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+
+function validateSchedule(input: unknown, source: NflScheduleSource) {
+  const parsed = manifest.parse(input);
+  const { seasonYear, phase, revision, review } = parsed;
+  const weekSets = new Map<number, Set<string>>();
+  const expectedIds = new Set<string>();
+  for (const { week, gameIds } of parsed.weeks) {
+    if (weekSets.has(week)) throw new Error(`Duplicate NFL schedule week ${week}`);
+    weekSets.set(week, new Set(gameIds));
+    for (const id of gameIds) {
+      if (expectedIds.has(id)) throw new Error(`Duplicate NFL schedule game ${id} in reviewed weekly sets`);
+      expectedIds.add(id);
+    }
+  }
+  const ids = new Set<string>();
+  const links = new Set<string>();
+  const teamsByWeek = Array.from({ length: 18 }, () => new Set<string>());
+  const teamKickoffs = new Set<string>();
+  const starts = `${seasonYear}-09-01`;
+  const ends = `${seasonYear + 1}-03-01`;
+  const games = parsed.games.map(game => {
+    const { id, week, home, away, kickoff, providerEventId } = game;
+    if (ids.has(id)) throw new Error(`Duplicate NFL schedule game ${id}`);
+    if (!weekSets.get(week)?.has(id)) throw new Error(`NFL schedule game ${id} not in reviewed Week ${week} set`);
+    if (kickoff !== null && (kickoff < starts || kickoff >= ends)) throw new Error(`NFL schedule game ${id} kickoff outside season ${seasonYear}`);
+    if (source === "reviewed" && (syntheticId(id) || (providerEventId !== null && syntheticId(providerEventId)))) {
+      throw new Error(`Synthetic NFL schedule ID is not allowed in reviewed imports: ${id}`);
+    }
+    ids.add(id);
+    if (providerEventId !== null) {
+      if (links.has(providerEventId)) throw new Error(`Duplicate NFL provider mapping ${providerEventId}`);
+      links.add(providerEventId);
+    }
+    for (const team of [home, away]) {
+      if (teamsByWeek[week - 1].has(team)) throw new Error(`NFL team ${team} plays twice in Week ${week}`);
+      teamsByWeek[week - 1].add(team);
+      if (kickoff !== null && game.status === "scheduled") {
+        const key = `${team}:${kickoff}`;
+        if (teamKickoffs.has(key)) throw new Error(`NFL team ${team} has multiple scheduled games at ${kickoff}`);
+        teamKickoffs.add(key);
+      }
+    }
+    return { ...game, ...(providerEventId !== null && {
+      providerHome: source === "replay" ? home : franchises[home],
+      providerAway: source === "replay" ? away : franchises[away]
+    }) };
+  }).sort((a, b) => compareId(a.id, b.id));
+  if (ids.size !== expectedIds.size) throw new Error("NFL schedule does not exactly match the reviewed weekly sets");
+  for (const team of Object.keys(franchises)) {
+    if (teamsByWeek.filter(teams => teams.has(team)).length !== 17) throw new Error(`NFL team ${team} needs 17 games and one bye`);
+  }
+  return { seasonYear, phase, revision, review, games };
+}
+
+const insert = `INSERT INTO nfl_schedule_revision (source, season_year, revision, published_at, reference, reviewer, reason, games_json)`;
+const fields = ({ seasonYear, revision, review, games }: ReturnType<typeof validateSchedule>) =>
+  [seasonYear, revision, review.reference, review.reviewer, review.reason, JSON.stringify(games)] as const;
+const literal = (value: string | number) => typeof value === "number" ? String(value) : `'${value.replaceAll("'", "''")}'`;
+
+/** Generates one audited publication statement for an operator; never connects to D1. */
+export function prepareReviewedNflSchedule(input: unknown) {
+  const calendar = validateSchedule(input, "reviewed");
+  const [year, revision, ...values] = fields(calendar).map(literal);
+  const sql = `${insert} VALUES ('reviewed', ${year}, ${revision}, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ${values.join(", ")});`;
+  if (new TextEncoder().encode(sql).length > 100_000) throw new Error("NFL schedule publication exceeds D1's statement size limit");
+  const report = {
+    seasonYear: calendar.seasonYear, phase: calendar.phase, revision: calendar.revision, review: calendar.review,
+    gameCount: calendar.games.length, teamCount: Object.keys(franchises).length,
+    weeks: Array.from({ length: 18 }, (_, i) => {
+      const week = i + 1;
+      const games = calendar.games.filter(game => game.week === week);
+      return {
+        week, gameIds: games.map(game => game.id),
+        byeTeamIds: Object.keys(franchises).filter(team => !games.some(game => game.home === team || game.away === team)),
+        kickoffTbd: games.filter(game => game.kickoff === null).map(game => game.id),
+        unmapped: games.filter(game => game.providerEventId === null).map(game => game.id)
+      };
+    })
+  };
+  return { sql, report };
+}
+
+/** Called only by loopback replay, using the persisted contest clock at the publication transaction. */
+export async function importReplayNflSchedule(db: D1Database, input: unknown): Promise<{ published: boolean }> {
+  const [year, revision, ...values] = fields(validateSchedule(input, "replay"));
+  const result = await db.prepare(`${insert} VALUES ('replay', ?, ?, (SELECT cursor FROM odds_ingestion WHERE provider = ?), ?, ?, ?, ?)`)
+    .bind(year, revision, NFL_REPLAY_CLOCK_KEY, ...values).run();
+  return { published: result.meta.changes > 0 };
+}
+
+export type NflScheduleProviderEvidence = { state: "unmapped" } | { state: "missing" } | { state: "conflict" } | {
+  state: "observed"; eventId: string; kickoff: string; status: z.infer<typeof providerStatus>; correctionVersion: string;
+  observedAt: string; omittedAt: string | null; finalizedAt: string | null;
+};
+export type PublishedNflGame = {
+  id: string; home: NflTeamId; away: NflTeamId; kickoff: string | null; lockAt: string | null;
+  status: ScheduleGameStatus; providerEventId: string | null; provider: NflScheduleProviderEvidence;
+};
+export type PublishedNflWeek = {
+  source: NflScheduleSource; seasonYear: number; phase: "regular"; week: number; revision: number;
+  publishedAt: string; review: Review; games: PublishedNflGame[];
+};
+
+type WeekRow = Omit<PublishedNflGame, "provider"> & Review & {
+  revision: number; publishedAt: string; eventId: string | null; league: string | null; postseason: number | null;
+  homeMatches: number | null; awayMatches: number | null; providerKickoff: string | null; providerStatus: string | null;
+  correctionVersion: string | null; observedAt: string | null; omittedAt: string | null; finalizedAt: string | null;
+};
+function providerEvidence(row: WeekRow): NflScheduleProviderEvidence {
+  if (!row.providerEventId) return { state: "unmapped" };
+  const { eventId, providerKickoff, correctionVersion, observedAt, omittedAt, finalizedAt } = row;
+  if (!eventId) return { state: "missing" };
+  const status = providerStatus.safeParse(row.providerStatus);
+  if (row.league !== "nfl" || row.postseason !== 0 || row.homeMatches !== 1 || row.awayMatches !== 1 || !status.success
+    || !providerKickoff || providerKickoff !== row.kickoff || !correctionVersion || !observedAt) return { state: "conflict" };
+  return { state: "observed", eventId, kickoff: providerKickoff, status: status.data, correctionVersion, observedAt, omittedAt, finalizedAt };
+}
+
+/** Shared week publication for pools, not pool authority. Use contest time and the default reviewed source in production. */
+export async function readPublishedNflWeek(db: D1Database, input: {
+  seasonYear: number; week: number; now: Date; source?: NflScheduleSource; revision?: number;
+}): Promise<PublishedNflWeek | null> {
+  const { seasonYear, week, now, source = "reviewed", revision = null } = input;
+  const at = now.toISOString();
+  const { results } = await db.prepare(`WITH publication AS (
+    SELECT * FROM nfl_schedule_revision WHERE source = ? AND season_year = ? AND published_at <= ? AND (? IS NULL OR revision = ?)
+    ORDER BY revision DESC LIMIT 1
+  )
+  SELECT r.revision, r.published_at AS publishedAt, r.reference, r.reviewer, r.reason,
+    g.game_id AS id, g.home_team_id AS home, g.away_team_id AS away, g.kickoff, g.lock_at AS lockAt, g.status,
+    g.provider_event_id AS providerEventId, e.id AS eventId, e.league, e.postseason, e.status AS providerStatus,
+    g.provider_home = e.home_team AS homeMatches, g.provider_away = e.away_team AS awayMatches,
+    e.starts_at AS providerKickoff, e.correction_version AS correctionVersion, e.last_polled_at AS observedAt,
+    e.omitted_at AS omittedAt, e.finalized_at AS finalizedAt
+  FROM publication r JOIN nfl_schedule_game_revision g USING (source, season_year, revision)
+  LEFT JOIN sports_event e ON e.provider_event_id = g.provider_event_id AND e.last_polled_at <= ? AND (e.finalized_at IS NULL OR e.finalized_at <= ?)
+  WHERE g.week = ? ORDER BY g.kickoff, g.game_id`).bind(source, seasonYear, at, revision, revision, at, at, week).all<WeekRow>();
+  const head = results[0];
+  if (!head) return null;
+  return {
+    source, seasonYear, phase: "regular", week, revision: head.revision, publishedAt: head.publishedAt,
+    review: { reference: head.reference, reviewer: head.reviewer, reason: head.reason },
+    games: results.map(row => {
+      const { id, home, away, kickoff, lockAt, status, providerEventId } = row;
+      return { id, home, away, kickoff, lockAt, status, providerEventId, provider: providerEvidence(row) };
+    })
+  };
+}
