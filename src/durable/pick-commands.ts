@@ -8,7 +8,7 @@ export type SurvivorWeek = { week: number; opened_at: string | null; settled_at:
 export type SurvivorGame = {
   game_id: string; week: number; home_team: NflTeamId; away_team: NflTeamId; kickoff: string | null; lock_at: string | null;
   status: PublishedNflGame["status"]; revision: number; provider_event_id: string | null; prelock_cancel: number; revealed_at: string | null; result_id: number | null;
-  postponed_revision: number | null; provider_block: "conflict" | "started" | null; lock_eligible: number | null;
+  postponed_revision: number | null; provider_block: "conflict" | "started" | null; lock_eligible: number | null; pick_available_lock_at: string | null;
 };
 export type SurvivorPick = { week: number; member_id: string; revision: number; game_id: string; team_id: NflTeamId; saved_at: string };
 export type SurvivorEntry = { member_id: string; eliminated_week: number | null; elimination: SurvivorElimination | null; winner: number };
@@ -76,12 +76,16 @@ function currentGameTerms(game: PublishedNflGame, { week, revision }: Pick<Publi
     status: status === "scheduled" && postponedRevision !== null ? "postponed" : status, revision, provider_event_id: game.providerEventId,
     provider_block: game.provider.state === "conflict" ? "conflict" : providerStarted(game) ? "started" : null,
     prelock_cancel: resultId !== null ? stored!.prelock_cancel : Number(prelockCancel), revealed_at: stored?.revealed_at ?? null,
-    result_id: resultId, postponed_revision: postponedRevision, lock_eligible: stored && stored.lock_at === game.lockAt ? stored.lock_eligible : null };
+    result_id: resultId, postponed_revision: postponedRevision, lock_eligible: stored && stored.lock_at === game.lockAt ? stored.lock_eligible : null,
+    pick_available_lock_at: stored?.pick_available_lock_at ?? null };
 }
 
 function rememberPostponement(sql: SqlStorage, seasonId: string, prior: SurvivorGame, terms: SurvivorGame) {
-  if (prior.postponed_revision !== terms.postponed_revision) sql.exec("UPDATE survivor_game SET postponed_revision=? WHERE season_id=? AND game_id=?",
-    terms.postponed_revision, seasonId, prior.game_id);
+  const availableLock = terms.postponed_revision === null ? prior.pick_available_lock_at : null;
+  if (prior.postponed_revision !== terms.postponed_revision || prior.pick_available_lock_at !== availableLock) {
+    sql.exec("UPDATE survivor_game SET postponed_revision=?, pick_available_lock_at=? WHERE season_id=? AND game_id=?",
+      terms.postponed_revision, availableLock, seasonId, prior.game_id);
+  }
 }
 
 function eligibilityAtLock(game: PublishedNflGame, terms: SurvivorGame, prior: SurvivorGame | undefined, now: string) {
@@ -93,8 +97,8 @@ function eligibilityAtLock(game: PublishedNflGame, terms: SurvivorGame, prior: S
   if (terms.status !== "scheduled" || terms.prelock_cancel || terms.result_id !== null || terms.provider_block === "conflict" ||
     (terms.provider_block === "started" && (!provider || provider.observedAt < lock))) return 0;
   if (!prior || (prior.status === "scheduled" && prior.provider_block === null && prior.postponed_revision === null && prior.result_id === null && !prior.prelock_cancel)) return 1;
-  // Do not infer a pre-lock repair from a matched observation at or after lock.
-  if (provider && provider.observedAt < lock) return 1;
+  // Do not infer a pre-lock repair from a matched observation at or after lock. An accepted pick at this lock is prior evidence.
+  if (terms.pick_available_lock_at === lock || (provider && provider.observedAt < lock)) return 1;
   if (prior.prelock_cancel && prior.provider_block === null && prior.postponed_revision === null && restoredBeforeLock(prior, game)) return 1;
   return 0;
 }
@@ -170,18 +174,20 @@ function restorationReview(sql: SqlStorage, seasonId: string, slate: PublishedNf
 function writeGameSnapshot(sql: SqlStorage, seasonId: string, game: PublishedNflGame, terms: SurvivorGame, prior: SurvivorGame | undefined, now: string, recordingVoid = false) {
   const reveal = terms.revealed_at ?? observedStart(game, terms, now, recordingVoid);
   const eligible = eligibilityAtLock(game, terms, prior, now);
+  // A new pre-lock restriction or a different lock invalidates the prior acceptance as evidence for this deadline.
+  const availableLock = terms.pick_available_lock_at === terms.lock_at && (eligible !== null || survivorGameAvailable(terms, now)) ? terms.pick_available_lock_at : null;
   sql.exec(`INSERT INTO survivor_game (season_id, game_id, week, home_team, away_team, kickoff, lock_at, status, revision, provider_event_id, prelock_cancel,
-    revealed_at, result_id, postponed_revision, provider_block, lock_eligible) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    revealed_at, result_id, postponed_revision, provider_block, lock_eligible, pick_available_lock_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(season_id, game_id) DO UPDATE SET kickoff=excluded.kickoff, lock_at=excluded.lock_at, status=excluded.status, revision=excluded.revision,
     provider_event_id=excluded.provider_event_id, prelock_cancel=excluded.prelock_cancel, revealed_at=excluded.revealed_at, result_id=excluded.result_id,
-    postponed_revision=excluded.postponed_revision, provider_block=excluded.provider_block, lock_eligible=excluded.lock_eligible
+    postponed_revision=excluded.postponed_revision, provider_block=excluded.provider_block, lock_eligible=excluded.lock_eligible, pick_available_lock_at=excluded.pick_available_lock_at
     WHERE excluded.revision >= survivor_game.revision AND (survivor_game.kickoff IS NOT excluded.kickoff OR survivor_game.lock_at IS NOT excluded.lock_at
     OR survivor_game.status IS NOT excluded.status OR survivor_game.revision IS NOT excluded.revision OR survivor_game.prelock_cancel IS NOT excluded.prelock_cancel
     OR survivor_game.provider_event_id IS NOT excluded.provider_event_id OR survivor_game.revealed_at IS NOT excluded.revealed_at OR survivor_game.result_id IS NOT excluded.result_id
     OR survivor_game.postponed_revision IS NOT excluded.postponed_revision OR survivor_game.provider_block IS NOT excluded.provider_block
-    OR survivor_game.lock_eligible IS NOT excluded.lock_eligible)`,
+    OR survivor_game.lock_eligible IS NOT excluded.lock_eligible OR survivor_game.pick_available_lock_at IS NOT excluded.pick_available_lock_at)`,
   seasonId, game.id, terms.week, game.home, game.away, terms.kickoff, terms.lock_at, terms.status, terms.revision, terms.provider_event_id, terms.prelock_cancel,
-  reveal, terms.result_id, terms.postponed_revision, terms.provider_block, eligible);
+  reveal, terms.result_id, terms.postponed_revision, terms.provider_block, eligible, availableLock);
 }
 
 function snapshotWeek(sql: SqlStorage, seasonId: string, slate: PublishedNflWeek, now: string, voidGameId?: string, closed = false) {
@@ -197,7 +203,7 @@ function snapshotWeek(sql: SqlStorage, seasonId: string, slate: PublishedNflWeek
     const restored = prior && restoredBeforeLock(prior, game);
     if (restored && (restorationReview(sql, seasonId, slate, prior, game, now) || facts(game).status !== "scheduled")) {
       // Do not advance the canceled revision or release its binding, but retain new privacy evidence.
-      if (!closed) rememberPostponement(sql, seasonId, prior, currentGameTerms(game, slate, prior));
+      rememberPostponement(sql, seasonId, prior, currentGameTerms(game, slate, prior));
       continue;
     }
     if (closed) continue;
@@ -255,6 +261,9 @@ export function saveSurvivorPick(sql: SqlStorage, command: Extract<PoolCommand, 
   sql.exec(`INSERT INTO survivor_pick VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(season_id,week,member_id) DO UPDATE SET
     revision=excluded.revision, game_id=excluded.game_id, team_id=excluded.team_id, saved_at=excluded.saved_at`, seasonId, week, actorId, revision, gameId, teamId, now);
   sql.exec("INSERT INTO survivor_pick_revision VALUES (?, ?, ?, ?, ?, ?, ?, ?)", seasonId, week, actorId, revision, gameId, teamId, now, commandId);
+  if (storedNew.pick_available_lock_at !== newTerms.lock_at) {
+    sql.exec("UPDATE survivor_game SET pick_available_lock_at=? WHERE season_id=? AND game_id=?", newTerms.lock_at, seasonId, gameId);
+  }
   return { seasonId, week, revision, gameId, teamId, savedAt: now };
 }
 

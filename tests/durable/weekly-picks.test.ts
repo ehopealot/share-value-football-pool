@@ -1,5 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { backupPools, decodeBackupKey } from "../../src/worker/backup-cron";
+import { migrateAdditivePoolStorage } from "../../src/durable/schema";
 import { nflReplayPrefix } from "../../src/worker/nfl-season-replay-contract";
 import { describe, expect, it } from "vitest";
 import { shift, survivorFixture } from "../fixtures/survivor-pool";
@@ -316,14 +317,14 @@ it("requires an audited exception for a canceled last-game selection, without wa
   expect(after.slate.picks.map(row => row.memberId)).toEqual([f.ada]);
 });
 
-it("does not infer a replacement opportunity from a provider conflict repaired after lock", async () => {
+it.each(["before", "after"] as const)("counts only verified replacement opportunities when a provider conflict is repaired %s lock", async timing => {
   const f = await survivorFixture();
   const cam = await f.join("cam");
   const [last, , conflict, earlier] = f.week(1).games;
   const cutoff = f.week(1).games.filter(game => game.id !== last.id && game.id !== conflict.id).map(game => game.kickoff).sort().at(-1)!;
   const reviewedKickoff = shift(cutoff, 60 * 60_000);
   const cancellationAt = shift(cutoff, 30 * 60_000);
-  const repairAt = shift(reviewedKickoff, 45 * 60_000);
+  const repairAt = shift(reviewedKickoff, (timing === "before" ? -15 : 45) * 60_000);
   await f.publish(f.week(1).publishAt);
   await f.schedule(1);
   expect(await f.open()).toMatchObject({ status: 200 });
@@ -337,6 +338,17 @@ it("does not infer a replacement opportunity from a provider conflict repaired a
   expect(ReadSurvivorWeek.parse((await f.read("ben", 1)).body).slate.games.find(game => game.gameId === conflict.id)).toMatchObject({ available: false });
   await f.advance(cancellationAt);
   await reviseCancellations(f, 4, [last.id], "Monday canceled while Sunday's later game was conflicted", true, kickoffs);
+  if (timing === "before") {
+    await f.publish(repairAt, [{ id: conflict.id, at: repairAt, commenceTime: reviewedKickoff, status: "scheduled" }]);
+    expect(await f.pick("cam", conflict, 0, "verified-replacement")).toMatchObject({ status: 200 });
+    // The newest provider row is now timestamped at lock. No alarm observed the repaired game before this poll.
+    await f.publish(reviewedKickoff, [{ id: conflict.id, at: reviewedKickoff, commenceTime: reviewedKickoff, status: "in_progress" }]);
+    await f.drain();
+    const view = ReadSurvivorWeek.parse((await f.read("ben", 1)).body);
+    expect(view).toMatchObject({ slate: { missedAt: reviewedKickoff, withoutPick: [{ memberId: f.ben, grade: "miss" }] }, holds: [] });
+    expect(view.slate.picks).toContainEqual(expect.objectContaining({ memberId: cam, gameId: conflict.id }));
+    return;
+  }
   await f.publish(repairAt, [{ id: conflict.id, at: repairAt, commenceTime: reviewedKickoff, status: "in_progress" }]);
   await f.drain();
   const held = ReadSurvivorWeek.parse((await f.read("ben", 1)).body);
@@ -462,7 +474,7 @@ it("does not restore a second game after a retained pick locks in the withdrawn 
   expect((await view(1)).slate.games.find(game => game.gameId === other.id)?.result).toMatchObject({ result: { status: "cancelled" } });
 });
 
-it("keeps a closed winner until the commissioner approves a restoration and the restored slate resolves", async () => {
+it.each(["normally", "after an archived postponement"] as const)("keeps a closed winner until a restoration is approved %s and the slate resolves", async mode => {
   const f = await survivorFixture();
   const [last, , c] = f.week(1).games;
   const priorFinal = f.week(1).games.filter(game => game.id !== last.id).map(game => finalAt(game.id)).sort().at(-1)!;
@@ -479,16 +491,32 @@ it("keeps a closed winner until the commissioner approves a restoration and the 
   expect(closed).toMatchObject({ state: "closed", standings: [expect.objectContaining({ memberId: f.ada, status: "winner" }), expect.objectContaining({ memberId: f.ben, elimination: "miss" })] });
   await reviseCancellations(f, 4, [], "Monday reinstated before its original lock", true);
   const archivedCheck = (await f.alarms())[0].deadline;
-  await f.advance(archivedCheck);
+  if (mode === "after an archived postponement") await f.publish(archivedCheck, [{ id: last.id, at: archivedCheck, status: "postponed" }]);
+  else await f.advance(archivedCheck);
   await f.drain(archivedCheck);
   const held = await view();
   expect(held).toMatchObject({ state: "closed", standings: closed.standings, holds: [expect.objectContaining({ kind: "schedule_restoration", resolvedAt: null })] });
+  expect(held.slate.games.find(game => game.gameId === last.id)?.result).toMatchObject({ result: { status: "cancelled" } });
+  if (mode === "after an archived postponement") {
+    const clockOnlyAt = shift(last.kickoff, 45 * 60_000);
+    await f.publish(clockOnlyAt, [{ id: last.id, at: clockOnlyAt, status: "in_progress" }]);
+    expect(await view()).toEqual({ ...held, asOf: clockOnlyAt });
+  }
   expect(await f.admin({ idempotencyKey: "approve-archive-restoration", resolution: { action: "apply_correction", holdId: held.holds[0].id,
     reason: "Reopen for the official restored game; no later locks occurred" } })).toMatchObject({ status: 200 });
   expect(await view()).toMatchObject({ state: "active", currentWeek: 1, slate: { settledAt: null },
     standings: expect.arrayContaining([expect.objectContaining({ memberId: f.ada, status: "alive" }), expect.objectContaining({ memberId: f.ben, status: "alive" })]) });
+  if (mode === "after an archived postponement") {
+    await f.drain();
+    const reopened = await view();
+    expect(reopened.slate.games.find(game => game.gameId === last.id)).toMatchObject({ status: "postponed", result: null });
+    expect(reopened.slate.picks.map(pick => pick.memberId)).not.toContain(f.ben);
+    const audit = SurvivorAuditExport.parse((await f.call("ada", "/survivor/seasons/season/export")).body);
+    expect(audit.slates[0].picks.map(pick => pick.memberId)).not.toContain(f.ben);
+    expect(ReadSurvivorWeek.parse((await f.read("ben", 1)).body).viewer.pick).toMatchObject({ gameId: last.id, grade: null, revision: 1 });
+  }
   await resolvedWeek(f, 1);
-  expect(await view()).toMatchObject({ state: "active", currentWeek: 2 });
+  expect(await view()).toMatchObject({ state: "active", currentWeek: 2, slate: { picks: expect.arrayContaining([expect.objectContaining({ memberId: f.ben, grade: "win" })]) } });
 });
 
 it("resumes a held week when a reviewed revision restores an unlocked game, keeping its cancellation evidence", async () => {
@@ -549,6 +577,21 @@ it("shares first on a wipeout only after the entire slate, even with no remainin
   const final = ReadSurvivorWeek.parse((await f.read("ada", 1)).body);
   expect(final.state).toBe("closed");
   expect(final.standings.map(entry => [entry.status, entry.rank, entry.elimination])).toEqual([["winner", 1, "loss"], ["winner", 1, "loss"]]);
+});
+
+it("requires fresh replay storage for pre-release Survivor games without lock evidence", async () => {
+  const f = await survivorFixture();
+  await runInDurableObject(f.stub, (_instance, state) => {
+    const { sql } = state.storage;
+    sql.exec("ALTER TABLE survivor_game DROP COLUMN lock_eligible");
+    expect(() => state.storage.transactionSync(() => migrateAdditivePoolStorage(sql))).not.toThrow();
+  });
+  expect(await f.open()).toMatchObject({ status: 200 });
+  await runInDurableObject(f.stub, (_instance, state) => {
+    const { sql } = state.storage;
+    sql.exec("ALTER TABLE survivor_game DROP COLUMN lock_eligible");
+    expect(() => state.storage.transactionSync(() => migrateAdditivePoolStorage(sql))).toThrow("SURVIVOR_REPLAY_STORAGE_RESET_REQUIRED");
+  });
 });
 
 it("captures a full encrypted Survivor authority backup and replays the same command after isolated rehydration", async () => {
