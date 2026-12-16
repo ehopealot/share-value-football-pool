@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { api, errorMessage, invalidatePoolView } from "../api";
+import { api, errorMessage, invalidatePoolView, isSurvivorPoolView, onSessionInvalidated, type MemberPoolView } from "../api";
 import { MICROS_PER_UNIT } from "../../domain/fixed-point";
 import { useFrozenAdminCommand } from "../admin-command";
 import { Layout } from "../components/Layout";
 
 export function AdminSettingsPage() {
   const { slug = "" } = useParams();
-  const [view, setView] = useState<import("../../contracts/http").ReadPoolView>();
+  return <PoolSettings key={slug} slug={slug}/>;
+}
+
+function PoolSettings({ slug }: { slug: string }) {
+  const [view, setView] = useState<MemberPoolView>();
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [maxSideBet, setMaxSideBet] = useState("");
@@ -18,11 +22,18 @@ export function AdminSettingsPage() {
   const settings = useFrozenAdminCommand<Record<string, unknown>>();
   type SettingsSection = "name" | "maxSideBet" | "notice" | "rules";
   const allSettingsSections: SettingsSection[] = ["name", "maxSideBet", "notice", "rules"];
-  const hydrate = { name: (value: import("../../contracts/http").ReadPoolView) => setName(value.pool.name), maxSideBet: (value: import("../../contracts/http").ReadPoolView) => setMaxSideBet((BigInt(value.pool.maxSideBetMicros) / MICROS_PER_UNIT).toString()), notice: (value: import("../../contracts/http").ReadPoolView) => setCommissionerNotice((value.pool.commissionerNotice ?? "").toUpperCase()), rules: (value: import("../../contracts/http").ReadPoolView) => setCommissionerRules(value.pool.commissionerRules ?? "") };
+  const loadGeneration = useRef(0);
+  const hydrate = { name: (value: MemberPoolView) => setName(value.pool.name), maxSideBet: (value: MemberPoolView) => { if ("maxSideBetMicros" in value.pool) setMaxSideBet((BigInt(value.pool.maxSideBetMicros) / MICROS_PER_UNIT).toString()); }, notice: (value: MemberPoolView) => setCommissionerNotice((value.pool.commissionerNotice ?? "").toUpperCase()), rules: (value: MemberPoolView) => setCommissionerRules(value.pool.commissionerRules ?? "") };
   // A post-save refresh rehydrates only the saved section so unrelated drafts survive; the
   // initial load hydrates everything.
-  const load = (sections: readonly SettingsSection[] = allSettingsSections) => void api.poolView(slug).then((value) => { setView(value); for (const section of sections) hydrate[section](value); }).catch((e) => setLoadError(errorMessage(e)));
-  useEffect(() => { load(); }, [slug]);
+  const load = (sections: readonly SettingsSection[] = allSettingsSections) => {
+    const generation = ++loadGeneration.current;
+    void api.memberPoolView(slug).then((value) => {
+      if (generation !== loadGeneration.current) return;
+      setView(value); for (const section of sections) hydrate[section](value);
+    }).catch((e) => { if (generation === loadGeneration.current) { setView(undefined); setLoadError(errorMessage(e)); } });
+  };
+  useEffect(() => { load(); return onSessionInvalidated(() => { ++loadGeneration.current; setView(undefined); setLoadError("Sign in to manage settings."); }); }, [slug]);
   if (loadError) return <Layout><h1>Pool settings</h1><p role="alert" tabIndex={-1} className="error-summary">{loadError} <Link to={`/p/${slug}/overview`}>Return to the pool home</Link>.</p></Layout>;
   if (!view) return <Layout><p role="status">Loading settings…</p></Layout>;
   if (view.currentMember.role !== "commissioner") return <Layout><h1>Pool settings</h1><p role="alert">Only the commissioner can change pool settings.</p></Layout>;
@@ -72,14 +83,14 @@ export function AdminSettingsPage() {
       </div>
       <p className="pool-settings-help">Password changes require a recent sign-in.</p>
     </section>
-    <section className="pool-settings-section" aria-labelledby="max-bet-settings-heading">
+    {!isSurvivorPoolView(view) && <section className="pool-settings-section" aria-labelledby="max-bet-settings-heading">
       <h2 id="max-bet-settings-heading">Max bet per side</h2>
       <div className="share-order-form">
         <input className="pool-settings-control" aria-labelledby="max-bet-settings-heading" disabled={settings.pending} type="number" min="1" step="1" value={maxSideBet} onChange={(e) => { edit(); setMaxSideBet(e.target.value); }} />
         <button disabled={!/^\d+$/.test(maxSideBet) || BigInt(maxSideBet || "0") < 1n || settings.pending} onClick={() => void save(`max-side-bet:${maxSideBet}`, () => ({ maxSideBet }), ["maxSideBet"])}>Save max bet</button>
       </div>
       <p className="pool-settings-help">Teaser and parlay risk is split evenly across their original legs for this limit.</p>
-    </section>
+    </section>}
     <section className="pool-settings-section" aria-labelledby="signups-settings-heading">
       <h2 id="signups-settings-heading">Signups</h2>
       <div className="share-order-form pool-settings-signups">

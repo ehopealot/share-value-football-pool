@@ -335,6 +335,23 @@ describe("production entrypoint composition", () => {
     expect(await doPost.json()).toEqual({ code: "INVALID_COMMAND" });
   });
 
+  it("advertises only Share creation to an authenticated production session even with a replay-like binding", async () => {
+    const baseURL = "https://officepool.football";
+    const secret = "test-only-auth-secret-that-is-long-enough";
+    const auth = createAuthBoundary({ db, baseURL, secret, emailSender: new DevelopmentMailbox(), autoVerifyEmail: true });
+    const credentials = { email: `production-gate-${crypto.randomUUID()}@example.test`, password: "fixture-password" };
+    await auth.api.signUpEmail({ body: { name: "Production gate witness", ...credentials } });
+    const login = await auth.api.signInEmail({ body: credentials, asResponse: true });
+    expect(login.status).toBe(200);
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const localTestBindings = { ...env as unknown as Env, BETTER_AUTH_SECRET: secret, RESEND_API_KEY: "not-a-real-resend-key", NFL_SEASON_REPLAY: "1" };
+    const request = new Request(`${baseURL}/api/pools/creation-options`, { headers: { cookie } }) as Parameters<NonNullable<typeof worker.fetch>>[0];
+    const response = await worker.fetch!(request, localTestBindings, {} as ExecutionContext);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ poolTypes: ["share"] });
+  });
+
   it("drains a delivered outbox message through the queue handler into D1 projections", async () => {
     const poolId = `composition-${crypto.randomUUID()}`;
     const initialize = await bindings.POOL_DO.get(bindings.POOL_DO.idFromName(poolId)).fetch("https://pool.test/command", { method: "POST", body: JSON.stringify({ type: "InitializePool", commandId: "init", poolId, slug: poolId, creatorId: "owner", creatorName: "Owner", poolName: "Composition Pool", password: "correct-password" }) });

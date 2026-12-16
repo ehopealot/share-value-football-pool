@@ -33,7 +33,7 @@ function sharedAuditExport(sql: SqlStorage): Record<string, unknown> {
   };
 }
 
-/** Survivor exports always use the public reveal boundary, regardless of the requester's role. */
+/** Member-only, viewer-neutral evidence: no owner's unpublished picks or internal replay keys. */
 export function memberSurvivorAuditExport(sql: SqlStorage, seasonId: string, version: string, now: string) {
   return shapeSurvivorExport(sql, seasonId, version, now);
 }

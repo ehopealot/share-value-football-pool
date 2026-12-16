@@ -165,8 +165,17 @@ it("keeps Survivor picks off commissioner, archive, export, queue, and projectio
     expect(queue).not.toMatch(/sim-2026-|private-key|teamId|pickRevision|SaveSurvivorPick/);
   });
   await f.advance(b.kickoff);
+  // Reaching a deadline never extends acceptance, but reveal waits for the recorded kickoff.
+  expect(ReadSurvivorWeek.parse((await f.read("ada", 1)).body).slate.picks).toEqual([]);
+  expect(await f.pick("ben", a, 2, "late-private-key")).toMatchObject({ body: { code: "SURVIVOR_PICK_LOCKED" } });
   await f.drain(b.kickoff);
   const expected = [{ memberId: f.ben, gameId: b.id, teamId: b.home, savedAt: f.week(1).publishAt, grade: null }];
   expect(ReadSurvivorWeek.parse((await f.read("ada", 1)).body).slate.picks).toEqual(expected);
   expect(SurvivorAuditExport.parse((await f.call("ada", "/survivor/seasons/season/export")).body).slates[0].picks).toEqual(expected);
+  expect(await f.admin({ idempotencyKey: "resolution-private-key", resolution: { action: "record_result", gameId: b.id, expectedResultId: null,
+    result: { status: "no_contest", homeScore: null, awayScore: null }, reason: "Official no-contest evidence" } })).toMatchObject({ status: 200 });
+  const publicAudit = SurvivorAuditExport.parse((await f.call("ben", "/survivor/seasons/season/export")).body);
+  expect(publicAudit.holds[0]).toMatchObject({ actorId: f.ada, reason: "Official no-contest evidence", proposedResult: { source: "commissioner" } });
+  expect(JSON.stringify(publicAudit)).not.toContain("resolution-private-key");
+  expect(JSON.stringify((await f.read("ben", 1)).body)).not.toContain("resolution-private-key");
 });

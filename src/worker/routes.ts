@@ -168,7 +168,12 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     const result = await dependencies.db.prepare("SELECT m.pool_id AS poolId, r.normalized_slug AS slug, m.pool_name AS poolName, m.role, m.status, m.projection_version AS projectionVersion, m.pool_type AS poolType FROM membership_projection m JOIN pool_registry r ON r.pool_id = m.pool_id WHERE m.user_id = ? AND m.status = 'active' ORDER BY m.pool_name COLLATE NOCASE").bind(user.id).all<{ poolId: string; slug: string; poolName: string; role: string; status: string; projectionVersion: string; poolType: PoolType }>();
     return c.json({ memberships: result.results });
   });
+  app.get("/api/pools/creation-options", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    return memberRead(c, async () => c.json({ poolTypes: dependencies.survivorCreationEnabled === true ? ["share", "survivor"] : ["share"] }));
+  });
   app.get("/api/p/:slug/gate", async (c) => {
+    c.header("Cache-Control", "private, no-store");
     const user = await dependencies.currentUser(c.req.raw);
     if (!user) return jsonError(c, "UNAUTHENTICATED", 401);
     try { return c.json(await router.send(c.req.param("slug"), { type: "ReadPoolGate", commandId: crypto.randomUUID(), actorId: user.id })); }

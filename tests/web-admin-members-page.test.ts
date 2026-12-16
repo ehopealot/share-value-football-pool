@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReadPoolView } from "../src/contracts/http";
 import type { FrozenAdminCommand } from "../src/web/admin-command";
 import { api } from "../src/web/api";
@@ -53,8 +53,10 @@ function button(page: ReactNode, label: string) {
 }
 function click(page: ReactNode, label: string) { button(page, label).props.onClick!(); }
 
+afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.stubGlobal("window", new EventTarget());
   hooks.values = [structuredClone(fixture)];
   hooks.command = undefined;
   vi.spyOn(api, "poolView").mockResolvedValue(structuredClone(fixture));

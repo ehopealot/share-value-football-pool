@@ -112,7 +112,8 @@ function shapeSettlement(row: Row | undefined) {
 }
 
 const resultEvidence = (row: SurvivorResultRow | undefined) => row ? {
-  id: row.id, version: row.version, source: row.source, observedAt: row.observed_at,
+  // Commissioner result versions contain the private idempotency key in storage.
+  id: row.id, version: row.source === "commissioner" ? `commissioner:${row.id}` : row.version, source: row.source, observedAt: row.observed_at,
   result: { status: row.status, homeScore: row.home_score, awayScore: row.away_score }
 } : null;
 
@@ -146,28 +147,31 @@ export function shapeSurvivorSeason(sql: SqlStorage, seasonId: string, commandVe
   return ReadSurvivorSeason.parse(survivorSeasonRead(sql, seasonId, commandVersion).summary);
 }
 
-// No non-owner presence bit, revision, or matchup association before the independently recorded reveal.
-// A pre-lock cancellation and replaced revision never leak through this policy, including in an archive.
+// Shared by week/archive picks and exported grade evidence. A reached lock alone does not reveal a pick.
+const survivorRevealedPick = "w.opened_at IS NOT NULL AND g.prelock_cancel=0 AND g.revealed_at<=?";
+
 function shapeSurvivorSlate(sql: SqlStorage, seasonId: string, week: number, read: ReturnType<typeof survivorSeasonRead>, now: string, viewer?: string) {
   const round = read.weeks.find(row => row.week === week);
   if (!round) throw new Error("SURVIVOR_WEEK_NOT_AVAILABLE");
   const games = sql.exec<SurvivorGame>("SELECT * FROM survivor_game WHERE season_id=? AND week=? ORDER BY kickoff, game_id", seasonId, week).toArray();
   const byId = new Map(games.map(game => [game.game_id, game]));
-  const open = read.summary.state === "active" && round.opened_at !== null && round.settled_at === null && !read.holds.some(hold => hold.resolved_at === null);
-  const canSee = (game: SurvivorGame) => game.prelock_cancel === 0 && game.revealed_at !== null && game.revealed_at <= now && round.opened_at !== null;
-  const picks = sql.exec<SurvivorPick & { grade: string | null }>(`SELECT p.*, g.grade FROM survivor_pick p LEFT JOIN survivor_grade g USING (season_id, week, member_id)
-    WHERE p.season_id=? AND p.week=? ORDER BY p.member_id`, seasonId, week).toArray();
+  const open = read.summary.state === "active" && read.summary.currentWeek === week && round.opened_at !== null && round.settled_at === null && !read.holds.some(hold => hold.resolved_at === null);
+  const picks = sql.exec<SurvivorPick & { grade: string | null; revealed: number }>(`SELECT p.*, a.grade, CASE WHEN ${survivorRevealedPick} THEN 1 ELSE 0 END AS revealed
+    FROM survivor_pick p JOIN survivor_week w ON w.season_id=p.season_id AND w.week=p.week
+    JOIN survivor_game g ON g.season_id=p.season_id AND g.game_id=p.game_id
+    LEFT JOIN survivor_grade a ON a.season_id=p.season_id AND a.week=p.week AND a.member_id=p.member_id
+    WHERE p.season_id=? AND p.week=? AND (p.member_id=? OR (${survivorRevealedPick})) ORDER BY p.member_id`, now, seasonId, week, viewer ?? null, now).toArray();
   const visible = (pick: SurvivorPick & { grade: string | null }) => ({ memberId: pick.member_id, gameId: pick.game_id, teamId: pick.team_id, savedAt: pick.saved_at,
     grade: pick.grade === "miss" || pick.grade === "excused" ? null : pick.grade });
   const owned = picks.find(pick => pick.member_id === viewer);
   const ownGame = owned ? byId.get(owned.game_id) : undefined;
-  const available = (game: SurvivorGame) => open && game.status === "scheduled" && !survivorPickLocked(game.lock_at, now);
-  return { open, owned: owned && ownGame ? { ...visible(owned), revision: owned.revision, editable: open && (Boolean(ownGame.prelock_cancel) || (ownGame.status === "postponed" && ownGame.lock_at === null) || !survivorPickLocked(ownGame.lock_at, now)), needsReplacement: Boolean(ownGame.prelock_cancel) } : null,
+  const available = (game: SurvivorGame) => open && game.status === "scheduled" && !game.prelock_cancel && game.result_id === null && game.revealed_at === null && !survivorPickLocked(game.lock_at, now);
+  return { open, owned: owned && ownGame ? { ...visible(owned), revision: owned.revision, editable: open && ownGame.revealed_at === null && (Boolean(ownGame.prelock_cancel) || (ownGame.status === "postponed" && ownGame.lock_at === null) || !survivorPickLocked(ownGame.lock_at, now)), needsReplacement: Boolean(ownGame.prelock_cancel) } : null,
     slate: { week, openedAt: round.opened_at, settledAt: round.settled_at, missedAt: round.missed_at, missesWaived: Boolean(round.waived),
       scheduleRevision: games[0]?.revision ?? null, nextLockAt: games.filter(available).flatMap(game => game.lock_at ?? []).sort()[0] ?? null,
       games: games.map(game => ({ gameId: game.game_id, homeTeamId: game.home_team, awayTeamId: game.away_team, homeTeamName: nflTeamName(game.home_team), awayTeamName: nflTeamName(game.away_team),
         kickoff: game.kickoff, lockAt: game.lock_at, status: game.status, available: available(game), result: resultEvidence(read.results.get(game.result_id ?? -1)) })),
-      picks: picks.filter(pick => canSee(byId.get(pick.game_id)!)).map(visible),
+      picks: picks.filter(pick => pick.revealed).map(visible),
       withoutPick: sql.exec<{ member_id: string; grade: string }>("SELECT member_id, grade FROM survivor_grade WHERE season_id=? AND week=? AND grade IN ('miss','excused') ORDER BY member_id", seasonId, week).toArray().map(row => ({ memberId: row.member_id, grade: row.grade })) } };
 }
 
@@ -188,7 +192,7 @@ export function shapeSurvivorExport(sql: SqlStorage, seasonId: string, commandVe
   const gradeHistory = sql.exec(`SELECT h.week, h.member_id AS memberId, h.grade, h.game_id AS gameId, h.team_id AS teamId,
     h.result_id AS resultId, h.graded_at AS gradedAt FROM survivor_grade_history h JOIN survivor_week w USING (season_id, week)
     LEFT JOIN survivor_game g ON g.season_id=h.season_id AND g.game_id=h.game_id
-    WHERE h.season_id=? AND h.grade IS NOT NULL AND w.opened_at IS NOT NULL AND (h.game_id IS NULL OR (g.prelock_cancel=0 AND g.revealed_at<=?)) ORDER BY h.id`, seasonId, now).toArray();
+    WHERE h.season_id=? AND h.grade IS NOT NULL AND w.opened_at IS NOT NULL AND (h.game_id IS NULL OR (${survivorRevealedPick})) ORDER BY h.id`, seasonId, now).toArray();
   const annotations = sql.exec<{ authorDisplayName: string; text: string; createdAt: string }>(`SELECT m.display_name AS authorDisplayName, a.text, a.created_at AS createdAt
     FROM season_annotation a JOIN member m ON m.user_id=a.actor_id WHERE a.season_id=? ORDER BY a.created_at, a.rowid`, seasonId).toArray();
   return SurvivorAuditExport.parse({ ...read.summary, format: "survivor-audit-v1", asOf: now, slates, results, gradeHistory, annotations });

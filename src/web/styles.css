@@ -246,6 +246,22 @@ button:not(.primary-action):not(.nav-button):not(.selection-tray-remove):not(.st
 .table-ribbon-section, .activity-member-section, .activity-day-section { margin: var(--space-2) 0 var(--space-3); }
 .table-ribbon, .activity-member-ribbon, .activity-day-ribbon { margin: 0; padding: var(--space-1) var(--space-2); background: var(--navy); color: #fff; font-size: 1rem; }
 .table-ribbon-section > table, .table-ribbon-section > .table-scroll > table { margin: 0 0 var(--space-2); }
+.survivor-weeks a[aria-current="page"] { font-weight: 700; }
+.survivor-matchups th, .survivor-matchups td { vertical-align: top; }
+.survivor-pacific-time { display: block; }
+.survivor-team-choice { display: flex; flex-direction: row; align-items: center; margin: 0; min-height: 24px; }
+.survivor-hold { margin-block: var(--space-2) var(--space-3); }
+.survivor-admin textarea { width: min(28rem, 100%); max-width: 100%; min-height: 4rem; font: inherit; }
+.survivor-admin label { max-width: 100%; }
+.survivor-result-inputs { display: flex; flex-wrap: wrap; }
+.survivor-result-inputs input { width: 6rem; }
+.survivor-weekly-picks td, .survivor-weekly-picks th, .survivor-admin td { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .survivor-team-choice, .survivor-weeks a { min-height: 44px; }
+  .survivor-weeks a { display: inline-flex; align-items: center; }
+  .survivor-matchups th, .survivor-matchups td { padding: 0.3rem; }
+  .survivor-matchups .survivor-choice-column { min-width: 6rem; }
+}
 .activity-member-ribbon small, .activity-day-ribbon small { display: block; font-size: 0.85rem; }
 .activity-member-ribbon a { color: #fff; }
 .activity-member-ribbon a:focus-visible { outline-color: var(--focus-on-dark); }

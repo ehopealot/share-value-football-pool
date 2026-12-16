@@ -2,13 +2,21 @@
 
 ## Authoritative boundaries
 
-Office Pool Reborn uses a Cloudflare Worker as the HTTP boundary, D1 for global identity and provider data, and one SQLite Durable Object per pool for authoritative membership, share accounting, wagers, and administration. Browser reads and commands enter through Worker routes; the Pool Durable Object repeats authorization and serializes state-changing commands.
+Office Pool Reborn uses a Cloudflare Worker as the HTTP boundary, D1 for global identity and provider data, and one SQLite Durable Object per pool for authoritative membership, administration, and format-specific Share accounting or Survivor picks and standings. Browser reads and commands enter through Worker routes; the Pool Durable Object repeats authorization and serializes state-changing commands.
 
 D1 projections are discoverability aids only. They never authorize a wager, calculate a balance, or settle a ticket. A delayed projection cannot weaken the Durable Object boundary.
 
 ## Browser application
 
 The React application is served as Worker assets. `src/web/api.ts` owns typed browser transport and concise server-error presentation. Route pages request authoritative pool views and render compact, semantic tables. `Layout` derives its ribbon from the server session and leaves authentication controls absent while the session is unresolved, avoiding a logged-out flash during navigation.
+
+Share's HTTP read contracts remain unchanged. The pool gate returns the format only to active members; shared pool pages dispatch from that authorized read, and the Survivor ribbon and commissioner controls use the separate authorized Survivor view. The Home projection does not authorize routing or controls. The authenticated creation-options endpoint reflects the same fail-closed startup capability as pool creation; production does not opt in.
+
+## NFL Survivor
+
+A pool's format is permanent. Each Survivor season pins an NFL year and `SURVIVOR_V1`. The reviewed D1 calendar (regular season, exact official game sets, stable franchise/game IDs and recorded remaps) is independent of lines; PoolDO retains each bound slate and reached lock as it observes calendar/results evidence. The DO owns the roster freeze, expected-revision and idempotency checks, server-time locks, result/grade history, held reviews and final standings. Alarms advance the contest without browser traffic. The latest closed season may receive audited review until the next season opens; archives are otherwise read-only.
+
+Survivor member and commissioner week views share one recorded-kickoff reveal policy with the archive and redacted JSON export. Only a weekly read for the owner also includes their saved selection and revision. Never merge that data into a revealed-picks table. No pick/revision data enters the discovery projection. Service-only encrypted infrastructure exports deliberately retain all stored authority, including unrevealed picks and command replay state; they are not member reports or a cross-store restore path.
 
 ## Odds and settlement
 
