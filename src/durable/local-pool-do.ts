@@ -66,6 +66,8 @@ export class PoolDO extends ProductionPoolDO {
     return super.fetch(request);
   }
 
+  protected override survivorScheduleSource() { return this.replay ? "replay" as const : "reviewed" as const; }
+
   protected override survivorCreationEnabled(): boolean { return this.replay; }
 
   protected override contestTime(): Date {

@@ -5,6 +5,32 @@ import { seasonClosureReminderDdl } from "./season-closure-reminder";
 const poolTypeColumn = "pool_type TEXT NOT NULL DEFAULT 'share' CHECK(pool_type IN ('share','survivor'))";
 const nflSeasonYearColumn = "nfl_season_year INTEGER CHECK(nfl_season_year IS NULL OR (typeof(nfl_season_year) = 'integer' AND nfl_season_year BETWEEN 1920 AND 9999))";
 export const poolTableDdl = `CREATE TABLE IF NOT EXISTS pool (id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL, commissioner_id TEXT NOT NULL, password_hash TEXT NOT NULL, password_version INTEGER NOT NULL, signups_open INTEGER NOT NULL, max_side_bet_micros TEXT NOT NULL DEFAULT '800000000', commissioner_notice TEXT CHECK(commissioner_notice IS NULL OR length(trim(commissioner_notice)) BETWEEN 1 AND 500), active_season_id TEXT, command_version TEXT NOT NULL, ${poolTypeColumn})`;
+export const survivorTableNames = [
+  "survivor_season", "survivor_week", "survivor_schedule_snapshot", "survivor_game", "survivor_entry",
+  "survivor_pick", "survivor_pick_revision", "survivor_result", "survivor_grade", "survivor_grade_history",
+  "survivor_hold", "survivor_excused"
+] as const;
+
+const survivorSchema = [
+  `CREATE TABLE IF NOT EXISTS survivor_season (season_id TEXT PRIMARY KEY, current_week INTEGER NOT NULL, frozen_at TEXT, next_check_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS survivor_week (season_id TEXT NOT NULL, week INTEGER NOT NULL, opened_at TEXT, settled_at TEXT, missed_at TEXT, miss_floor TEXT, waived INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(season_id, week))`,
+  `CREATE TABLE IF NOT EXISTS survivor_schedule_snapshot (season_id TEXT NOT NULL, week INTEGER NOT NULL, revision INTEGER NOT NULL, publication_json TEXT NOT NULL, PRIMARY KEY(season_id, week, revision))`,
+  `CREATE TABLE IF NOT EXISTS survivor_game (season_id TEXT NOT NULL, game_id TEXT NOT NULL, week INTEGER NOT NULL, home_team TEXT NOT NULL, away_team TEXT NOT NULL, kickoff TEXT, lock_at TEXT, status TEXT NOT NULL, revision INTEGER NOT NULL, provider_event_id TEXT, prelock_cancel INTEGER NOT NULL, revealed_at TEXT, result_id INTEGER, PRIMARY KEY(season_id, game_id))`,
+  `CREATE INDEX IF NOT EXISTS survivor_game_week ON survivor_game(season_id, week, game_id)`,
+  `CREATE TABLE IF NOT EXISTS survivor_entry (season_id TEXT NOT NULL, member_id TEXT NOT NULL, eliminated_week INTEGER, elimination TEXT, winner INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(season_id, member_id))`,
+  `CREATE TABLE IF NOT EXISTS survivor_pick (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, revision INTEGER NOT NULL, game_id TEXT NOT NULL, team_id TEXT NOT NULL, saved_at TEXT NOT NULL, PRIMARY KEY(season_id, week, member_id))`,
+  `CREATE INDEX IF NOT EXISTS survivor_pick_game ON survivor_pick(season_id, game_id)`,
+  `CREATE TABLE IF NOT EXISTS survivor_pick_revision (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, revision INTEGER NOT NULL, game_id TEXT NOT NULL, team_id TEXT NOT NULL, saved_at TEXT NOT NULL, command_id TEXT NOT NULL UNIQUE, PRIMARY KEY(season_id, week, member_id, revision))`,
+  `CREATE TABLE IF NOT EXISTS survivor_result (id INTEGER PRIMARY KEY, season_id TEXT NOT NULL, game_id TEXT NOT NULL, version TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, home_score INTEGER, away_score INTEGER, observed_at TEXT NOT NULL, UNIQUE(season_id, game_id, version))`,
+  `CREATE TABLE IF NOT EXISTS survivor_grade (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, grade TEXT NOT NULL, game_id TEXT, team_id TEXT, pick_revision INTEGER, result_id INTEGER, PRIMARY KEY(season_id, week, member_id))`,
+  `CREATE INDEX IF NOT EXISTS survivor_used_team ON survivor_grade(season_id, member_id, team_id, week) WHERE grade = 'win'`,
+  `CREATE TABLE IF NOT EXISTS survivor_grade_history (id INTEGER PRIMARY KEY, season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, grade TEXT, game_id TEXT, team_id TEXT, pick_revision INTEGER, result_id INTEGER, graded_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS survivor_grade_history_week ON survivor_grade_history(season_id, week, member_id)`,
+  `CREATE TABLE IF NOT EXISTS survivor_hold (id INTEGER PRIMARY KEY, season_id TEXT NOT NULL, week INTEGER NOT NULL, kind TEXT NOT NULL, evidence_id INTEGER, prior_result_id INTEGER, game_id TEXT, created_at TEXT NOT NULL, resolved_at TEXT, actor_id TEXT, disposition TEXT, reason TEXT, command_id TEXT)`,
+  `CREATE INDEX IF NOT EXISTS survivor_hold_season ON survivor_hold(season_id, resolved_at, week)`,
+  `CREATE TABLE IF NOT EXISTS survivor_excused (season_id TEXT NOT NULL, week INTEGER NOT NULL, member_id TEXT NOT NULL, command_id TEXT NOT NULL, PRIMARY KEY(season_id, week, member_id))`
+] as const;
+
 export const poolSchema = [
   poolTableDdl,
   `CREATE TABLE IF NOT EXISTS member (user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('commissioner','member')), status TEXT NOT NULL CHECK(status IN ('active','suspended')), joined_at TEXT NOT NULL)`,
@@ -33,6 +59,7 @@ export const poolSchema = [
   /** Active seasons independently and durably discover their provider-derived Super Bowl candidate. */
   `CREATE TABLE IF NOT EXISTS season_super_bowl_reconciliation (season_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, error_attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, last_error TEXT)`,
   seasonClosureReminderDdl,
+  ...survivorSchema,
   `CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, event_type TEXT NOT NULL, version TEXT NOT NULL, payload_json TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL, delivered_at TEXT, last_error TEXT, created_at TEXT NOT NULL)`,
   /** Matches the retryable predicate in outbox.ts; delivered/exhausted history stays out of hot reads. */
   `CREATE INDEX IF NOT EXISTS outbox_pending_retry_idx ON outbox(next_attempt_at) WHERE delivered_at IS NULL AND attempts < 5`,

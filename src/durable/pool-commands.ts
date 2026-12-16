@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { canonicalIntegerText, positiveCanonicalIntegerText, placeStraightWager, placeTeaserWager, placeTeaserWagerShape, placeParlayWager, placeParlayWagerShape, canonicalStraightQuoteProjection, canonicalTeaserQuoteProjection, canonicalParlayQuoteProjection, quoteIdentity, correctedEventResult, nflSeasonYear, poolType } from "../contracts/commands";
 
+import { survivorPickTerms, survivorResolution } from "../contracts/survivor";
+import { nflWeekNumber } from "../odds/nfl-schedule";
+
 const commandId = z.string().min(1);
 const actor = z.string().min(1);
 const integerText = canonicalIntegerText;
@@ -37,6 +40,11 @@ const poolCommandSchemaBase = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ReadPoolGate"), ...common }),
   z.object({ type: z.literal("ReadPoolView"), ...common }),
   z.object({ type: z.literal("ReadSurvivorPoolView"), ...common }).strict(),
+  z.object({ type: z.literal("ReadSurvivorSeason"), ...common, seasonId: z.string().min(1) }).strict(),
+  z.object({ type: z.literal("ReadSurvivorWeek"), ...common, seasonId: z.string().min(1), week: nflWeekNumber }).strict(),
+  z.object({ type: z.literal("ReadSurvivorExport"), ...common, seasonId: z.string().min(1) }).strict(),
+  survivorPickTerms.extend({ type: z.literal("SaveSurvivorPick"), ...common, seasonId: z.string().min(1), week: nflWeekNumber }).strict(),
+  z.object({ type: z.literal("ResolveSurvivorHold"), ...common, seasonId: z.string().min(1), resolution: survivorResolution }).strict(),
   // This read advances only the caller's board watermark, so it is deliberately non-idempotent.
   z.object({ type: z.literal("ReadMessageBoard"), ...common }).strict(),
   z.object({ type: z.literal("CreateMessageBoardPost"), ...common, text: z.string().trim().min(1).max(1000), announcement: z.boolean().default(false) }).strict(),

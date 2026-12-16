@@ -16,10 +16,11 @@ const franchises = {
 } as const;
 export type NflTeamId = keyof typeof franchises;
 const isTeam = (id: string): id is NflTeamId => Object.hasOwn(franchises, id);
-const team = z.string().refine(isTeam, "Unknown NFL team ID");
-const gameId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
-const weekNumber = z.number().int().min(1).max(18);
-const scheduleStatus = z.enum(["scheduled", "postponed", "cancelled", "no_contest"]);
+export const nflTeamId = z.custom<NflTeamId>(value => typeof value === "string" && isTeam(value), "Unknown NFL team ID");
+export const nflTeamName = (id: NflTeamId) => franchises[id];
+export const nflGameId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+export const nflWeekNumber = z.number().int().min(1).max(18);
+export const nflScheduleStatus = z.enum(["scheduled", "postponed", "cancelled", "no_contest"]);
 const timestamp = z.string().datetime().refine(value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value,
   "Use a canonical UTC kickoff with milliseconds");
 const reviewText = z.string().trim().min(1).max(300).regex(/^[^\x00-\x1f\x7f]+$/);
@@ -28,17 +29,17 @@ const manifest = z.object({
   phase: z.literal("regular"),
   revision: z.number().int().positive().safe(),
   review: z.object({ reference: reviewText, reviewer: reviewText, reason: reviewText }).strict(),
-  weeks: z.array(z.object({ week: weekNumber, gameIds: z.array(gameId).min(1).max(16) }).strict()).length(18),
+  weeks: z.array(z.object({ week: nflWeekNumber, gameIds: z.array(nflGameId).min(1).max(16) }).strict()).length(18),
   games: z.array(z.object({
-    id: gameId, week: weekNumber, home: team, away: team, kickoff: timestamp.nullable(),
-    status: scheduleStatus, providerEventId: gameId.nullable()
+    id: nflGameId, week: nflWeekNumber, home: nflTeamId, away: nflTeamId, kickoff: timestamp.nullable(),
+    status: nflScheduleStatus, providerEventId: nflGameId.nullable()
   }).strict()).length(272)
 }).strict();
 
 export type NflScheduleSource = "reviewed" | "replay";
 export type NflScheduleImport = z.input<typeof manifest>;
 type Review = NflScheduleImport["review"];
-type ScheduleGameStatus = z.infer<typeof scheduleStatus>;
+type ScheduleGameStatus = z.infer<typeof nflScheduleStatus>;
 const syntheticId = (id: string) => /^(?:sim|local|synthetic)[-_]/i.test(id);
 const compareId = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
@@ -137,7 +138,7 @@ export type NflScheduleProviderEvidence = { state: "unmapped" } | { state: "miss
 };
 export type PublishedNflGame = {
   id: string; home: NflTeamId; away: NflTeamId; kickoff: string | null; lockAt: string | null;
-  status: ScheduleGameStatus; providerEventId: string | null; provider: NflScheduleProviderEvidence;
+  status: ScheduleGameStatus; statusSince: string; providerEventId: string | null; provider: NflScheduleProviderEvidence;
 };
 export type PublishedNflWeek = {
   source: NflScheduleSource; seasonYear: number; phase: "regular"; week: number; revision: number;
@@ -145,7 +146,7 @@ export type PublishedNflWeek = {
 };
 
 type WeekRow = Omit<PublishedNflGame, "provider"> & Review & {
-  revision: number; publishedAt: string; eventId: string | null; league: string | null; postseason: number | null;
+  week: number; revision: number; publishedAt: string; eventId: string | null; league: string | null; postseason: number | null;
   homeMatches: number | null; awayMatches: number | null; providerKickoff: string | null; providerStatus: string | null;
   correctionVersion: string | null; observedAt: string | null; omittedAt: string | null; finalizedAt: string | null;
 };
@@ -163,29 +164,44 @@ function providerEvidence(row: WeekRow): NflScheduleProviderEvidence {
 export async function readPublishedNflWeek(db: D1Database, input: {
   seasonYear: number; week: number; now: Date; source?: NflScheduleSource; revision?: number;
 }): Promise<PublishedNflWeek | null> {
-  const { seasonYear, week, now, source = "reviewed", revision = null } = input;
+  return (await readPublishedNflWeeks(db, { ...input, firstWeek: input.week, lastWeek: input.week }))[0] ?? null;
+}
+
+/** One D1 statement pins the same as-of schedule revision for all requested weeks. */
+export async function readPublishedNflWeeks(db: D1Database, input: {
+  seasonYear: number; firstWeek: number; lastWeek: number; now: Date; source?: NflScheduleSource; revision?: number;
+}): Promise<PublishedNflWeek[]> {
+  const { seasonYear, firstWeek, lastWeek, now, source = "reviewed", revision = null } = input;
   const at = now.toISOString();
   const { results } = await db.prepare(`WITH publication AS (
     SELECT * FROM nfl_schedule_revision WHERE source = ? AND season_year = ? AND published_at <= ? AND (? IS NULL OR revision = ?)
     ORDER BY revision DESC LIMIT 1
   )
   SELECT r.revision, r.published_at AS publishedAt, r.reference, r.reviewer, r.reason,
-    g.game_id AS id, g.home_team_id AS home, g.away_team_id AS away, g.kickoff, g.lock_at AS lockAt, g.status,
+    g.week, g.game_id AS id, g.home_team_id AS home, g.away_team_id AS away, g.kickoff, g.lock_at AS lockAt, g.status,
+    CASE WHEN g.status = 'scheduled' THEN r.published_at ELSE (SELECT h.published_at FROM nfl_schedule_revision h
+      WHERE h.source = r.source AND h.season_year = r.season_year AND h.revision = 1 + COALESCE((
+        SELECT MAX(previous.revision) FROM nfl_schedule_game_revision previous
+        WHERE previous.source = g.source AND previous.season_year = g.season_year AND previous.revision < g.revision
+          AND previous.game_id = g.game_id AND previous.status <> g.status
+      ), 0)) END AS statusSince,
     g.provider_event_id AS providerEventId, e.id AS eventId, e.league, e.postseason, e.status AS providerStatus,
     g.provider_home = e.home_team AS homeMatches, g.provider_away = e.away_team AS awayMatches,
     e.starts_at AS providerKickoff, e.correction_version AS correctionVersion, e.last_polled_at AS observedAt,
     e.omitted_at AS omittedAt, e.finalized_at AS finalizedAt
   FROM publication r JOIN nfl_schedule_game_revision g USING (source, season_year, revision)
   LEFT JOIN sports_event e ON e.provider_event_id = g.provider_event_id AND e.last_polled_at <= ? AND (e.finalized_at IS NULL OR e.finalized_at <= ?)
-  WHERE g.week = ? ORDER BY g.kickoff, g.game_id`).bind(source, seasonYear, at, revision, revision, at, at, week).all<WeekRow>();
-  const head = results[0];
-  if (!head) return null;
-  return {
-    source, seasonYear, phase: "regular", week, revision: head.revision, publishedAt: head.publishedAt,
-    review: { reference: head.reference, reviewer: head.reviewer, reason: head.reason },
-    games: results.map(row => {
-      const { id, home, away, kickoff, lockAt, status, providerEventId } = row;
-      return { id, home, away, kickoff, lockAt, status, providerEventId, provider: providerEvidence(row) };
-    })
-  };
+  WHERE g.week BETWEEN ? AND ? ORDER BY g.week, g.kickoff, g.game_id`).bind(source, seasonYear, at, revision, revision, at, at, firstWeek, lastWeek).all<WeekRow>();
+  const weeks = new Map<number, PublishedNflWeek>();
+  for (const row of results) {
+    let week = weeks.get(row.week);
+    if (!week) {
+      week = { source, seasonYear, phase: "regular", week: row.week, revision: row.revision, publishedAt: row.publishedAt,
+        review: { reference: row.reference, reviewer: row.reviewer, reason: row.reason }, games: [] };
+      weeks.set(row.week, week);
+    }
+    const { id, home, away, kickoff, lockAt, status, statusSince, providerEventId } = row;
+    week.games.push({ id, home, away, kickoff, lockAt, status, statusSince, providerEventId, provider: providerEvidence(row) });
+  }
+  return [...weeks.values()];
 }

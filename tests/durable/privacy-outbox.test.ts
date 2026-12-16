@@ -1,3 +1,5 @@
+import { survivorFixture, shift } from "../fixtures/survivor-pool";
+import { ReadSurvivorWeek, SurvivorAuditExport } from "../../src/contracts/survivor";
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { drainOutbox, enqueueOutbox, type PoolOutboxMessage } from "../../src/durable/outbox";
@@ -134,4 +136,37 @@ describe("PoolDO privacy and committed outbox", () => {
       expect([...state.storage.sql.exec("SELECT delivered_at, attempts, last_error FROM outbox WHERE id = 'invalid'")][0]).toEqual({ delivered_at: null, attempts: 5, last_error: "INVALID_OUTBOX_EVENT" });
     });
   }, 30_000);
+});
+
+it("keeps Survivor picks off commissioner, archive, export, queue, and projection paths until the selected kickoff", async () => {
+  const f = await survivorFixture();
+  const [a, b] = f.week(1).games;
+  expect(await f.open()).toMatchObject({ status: 200 });
+  const preSave = ReadSurvivorWeek.parse((await f.read("ada", 1)).body);
+  expect(await f.pick("ben", a, 0, "withdrawn-private-key")).toMatchObject({ status: 200 });
+  expect(await f.pick("ben", b, 1, "effective-private-key")).toMatchObject({ status: 200 });
+  const nearKickoff = shift(b.kickoff, -1);
+  await f.advance(nearKickoff);
+  await f.drain();
+  const commissioner = ReadSurvivorWeek.parse((await f.read("ada", 1)).body);
+  expect(commissioner).toMatchObject({ commandVersion: preSave.commandVersion, slate: { picks: [], withoutPick: [] }, viewer: { pick: null, usedTeamIds: [] } });
+  expect(ReadSurvivorWeek.parse((await f.read("ben", 1)).body).viewer.pick).toMatchObject({ memberId: f.ben, gameId: b.id, revision: 2 });
+  for (const who of ["ada", "ben"]) {
+    const exported = SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body);
+    expect(exported.slates[0].picks).toEqual([]);
+    expect(JSON.stringify(exported)).not.toMatch(/private-key|password_hash|pick_revision|usedTeamIds/);
+    expect(await f.call(who, "/history/season")).toMatchObject({ body: { code: "WRONG_POOL_FORMAT" } });
+    expect(await f.call(who, "/activity")).toMatchObject({ body: { code: "WRONG_POOL_FORMAT" } });
+  }
+  expect((await f.stub.fetch("https://pool.internal/internal/audit-export")).status).toBe(404);
+  expect(JSON.stringify(await f.projection().then(response => response.json()))).not.toMatch(/sim-2026-|private-key/);
+  await runInDurableObject(f.stub, (_instance, state) => {
+    const queue = JSON.stringify(state.storage.sql.exec("SELECT payload_json FROM outbox").toArray());
+    expect(queue).not.toMatch(/sim-2026-|private-key|teamId|pickRevision|SaveSurvivorPick/);
+  });
+  await f.advance(b.kickoff);
+  await f.drain(b.kickoff);
+  const expected = [{ memberId: f.ben, gameId: b.id, teamId: b.home, savedAt: f.week(1).publishAt, grade: null }];
+  expect(ReadSurvivorWeek.parse((await f.read("ada", 1)).body).slate.picks).toEqual(expected);
+  expect(SurvivorAuditExport.parse((await f.call("ada", "/survivor/seasons/season/export")).body).slates[0].picks).toEqual(expected);
 });

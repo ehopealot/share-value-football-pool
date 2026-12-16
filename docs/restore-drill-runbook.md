@@ -1,6 +1,6 @@
 # Isolated recovery drill runbook
 
-**Status: RUNBOOK ONLY — NOT EXECUTED.** This repository has no restore tooling, no complete PoolDO backup, and no approved production restore path. Nothing in this document claims that a drill or restore succeeded.
+**Status: RUNBOOK ONLY — NOT EXECUTED.** This repository has no production restore tooling, no complete cross-store backup, and no approved production restore path. Nothing in this document claims that a drill or restore succeeded.
 
 This runbook defines a fail-closed, operator-approved exercise. It must never be pointed at production resources. If the preflight cannot prove an isolated, supported recovery source and destination, record a failed/not-exercised drill and stop; do not improvise SQL, reconstruct missing authority, or invoke in-place production recovery.
 
@@ -51,7 +51,7 @@ The repository exposes none of those methods. The documented API is per-object a
 
 ### R2 encrypted audit exports (`BACKUPS`)
 
-`src/worker/backup-cron.ts` stores encrypted JSON returned by `infrastructureAuditExport()` in R2. This is useful evidence, but it is not a storage image and there is no importer. The current export omits at least:
+`src/worker/backup-cron.ts` stores encrypted JSON returned by `infrastructureAuditExport()` in R2. This is useful evidence, but it is not a storage image and there is no importer. The **Share** export omits at least:
 
 - authoritative member rows and pool password hash/version and some pool settings;
 - processed command fingerprints/responses and wager quote replay bindings;
@@ -60,6 +60,12 @@ The repository exposes none of those methods. The documented API is per-object a
 - D1 auth/directory/provider/projection/operational tables, Queue contents, and cross-store cut metadata.
 
 **Current blocker:** audit JSON cannot reconstruct a PoolDO without fabricating omitted authority and replay state. It may corroborate restored data but must never be used as the restore source in the current repository.
+
+#### Survivor authority vs. member exports
+
+`survivor-infrastructure-v1` is a separate, service-token-only full **logical PoolDO** snapshot. The encrypted R2 artifact includes pool credentials/settings, membership, season links, roster, versioned slate snapshots, pick revisions and current picks (including hidden terms), versions of result/grade evidence, held and resolved reviews, processed commands, annotations, message board, outbox/retry state, and the registered alarm timestamp. Treat decrypted payloads as secrets; never include them in general artifacts. `survivor-audit-v1` is instead per-season member-facing evidence: it excludes credentials, replay bindings, scheduling/transport state, and unrevealed picks. It is never a restore source.
+
+A Worker Vitest decrypts a generated R2 backup into a fresh local replay object, verifies exact command replay and member reads, and checks the saved registration. It does not validate infrastructure recovery. An isolated operator drill must also obtain a compatible D1 cut (including `nfl_schedule_revision`, `nfl_schedule_game_revision`, provider identity/results and ingest chronology), retain the matching command authenticator, account for the actual alarm and any in-flight Queue deliveries, and compare private/public/commissioner/export surfaces immediately before and after a known cutoff. Validate exact roster, revisions, effective grade history, unresolved hold/evidence IDs and winners before triggering restored due work. Prove idempotency and no early reveal using isolated clocks and supported recovery tools, not production requests. A logical snapshot alone does not establish consistent D1/DO/Queue recovery, and there is still no approved importer, quarantine, or platform recovery drill.
 
 ### Worker versions, application quarantine, and migrations
 

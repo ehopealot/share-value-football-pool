@@ -1,3 +1,7 @@
+import { readPublishedNflWeeks, type NflScheduleSource } from "../odds/nfl-schedule";
+import { applySurvivorObservations, survivorLifecycle } from "./pick-commands";
+import { nextSurvivorDeadline } from "./scheduling";
+import { SURVIVOR_LAST_WEEK } from "../domain/survivor";
 import { systemClock, type Clock } from "../platform/clock";
 import { D1ResultSource, type FinalResultVersion, type ResultSource } from "../odds/result-source";
 import { providerResultIdentity, settleWagers } from "./settlement";
@@ -84,4 +88,51 @@ export async function runSettlementAlarm(state: DurableObjectState, db: D1Databa
   }
   const next = [...state.storage.sql.exec<Row>("SELECT next_attempt_at FROM (SELECT next_attempt_at FROM event_reconciliation WHERE phase <> 'complete' AND next_attempt_at IS NOT NULL UNION ALL SELECT r.next_attempt_at FROM season_super_bowl_reconciliation r JOIN season s ON s.id = r.season_id AND s.state = 'active' LEFT JOIN season_super_bowl sb ON sb.season_id = r.season_id WHERE sb.season_id IS NULL AND r.next_attempt_at IS NOT NULL) ORDER BY next_attempt_at LIMIT 1")][0];
   return next ? new Date(String(next.next_attempt_at)).getTime() : null;
+}
+
+const SURVIVOR_RESULT_RETRY_MS = 5 * 60_000;
+const SURVIVOR_SCHEDULE_RETRY_MS = 30 * 60_000;
+const SURVIVOR_ARCHIVE_RETRY_MS = 24 * 60 * 60_000;
+
+/** Re-check one NFL season (at most 272 exact games), independently of submissions. */
+export async function runSurvivorAlarm(state: DurableObjectState, db: D1Database, source: NflScheduleSource, clock: Clock, onLifecycleChange: () => void, onFailure: () => void) {
+  const sql = state.storage.sql;
+  const lifecycle = survivorLifecycle(sql);
+  if (!lifecycle) return null;
+  const currentTime = clock.now();
+  const now = currentTime.toISOString();
+  // A grace/outbox-only wakeup need not spend D1 I/O. A due lock must sample fresh schedule evidence even if the poll is not due.
+  const crossedLock = sql.exec(`SELECT 1 FROM survivor_game WHERE season_id=? AND week<=? AND prelock_cancel=0
+     AND revealed_at IS NULL AND (lock_at<=? OR kickoff<=?) LIMIT 1`, lifecycle.season_id, lifecycle.current_week + 1, now, now).toArray().length !== 0;
+  if (lifecycle.next_check_at > now && !crossedLock) return nextSurvivorDeadline(sql, lifecycle.season_id, now);
+  try {
+    const slates = await readPublishedNflWeeks(db, {
+      seasonYear: lifecycle.nfl_season_year, firstWeek: 1, lastWeek: Math.min(SURVIVOR_LAST_WEEK, lifecycle.current_week + (lifecycle.state === "active" ? 1 : 0)), now: currentTime, source
+    });
+    if (!slates.length) throw new Error("NFL_SCHEDULE_UNVERIFIED");
+    const ids = slates.flatMap(week => week.games.flatMap(game => game.provider.state === "observed" && game.providerEventId &&
+      ["final", "cancelled", "no_contest"].includes(game.provider.status) ? [game.providerEventId] : []));
+    const resultSource = new D1ResultSource(db);
+    const results: FinalResultVersion[] = [];
+    // SQLite's D1 binding parameter count is capped; keep a fixed upper bound for a whole regular season.
+    for (let index = 0; index < ids.length; index += 90) results.push(...await resultSource.getFinalResults(ids.slice(index, index + 90), now));
+    state.storage.transactionSync(() => {
+      const latest = survivorLifecycle(sql);
+      if (!latest || latest.season_id !== lifecycle.season_id || latest.state !== lifecycle.state || latest.current_week !== lifecycle.current_week || latest.next_check_at !== lifecycle.next_check_at) return;
+      if (applySurvivorObservations(sql, latest, slates, results, now)) onLifecycleChange();
+      const current = survivorLifecycle(sql)!;
+      const inProgress = sql.exec(`SELECT 1 FROM survivor_game WHERE season_id=? AND week=? AND result_id IS NULL AND (lock_at<=? OR status='postponed') LIMIT 1`, current.season_id, current.current_week, now).toArray().length;
+      const cadence = current.state === "closed" ? SURVIVOR_ARCHIVE_RETRY_MS : inProgress ? SURVIVOR_RESULT_RETRY_MS : SURVIVOR_SCHEDULE_RETRY_MS;
+      sql.exec("UPDATE survivor_season SET next_check_at=? WHERE season_id=?", at(currentTime.getTime() + cadence), latest.season_id);
+    });
+  } catch (error) {
+    onFailure();
+    console.error({ event: "survivor_observation_failed", category: error instanceof Error && error.message === "SURVIVOR_SCHEDULE_CONFLICT" ? "schedule_conflict" : "source_or_storage" });
+    state.storage.transactionSync(() => {
+      const latest = survivorLifecycle(sql);
+      if (latest?.season_id === lifecycle.season_id && latest.next_check_at === lifecycle.next_check_at) sql.exec("UPDATE survivor_season SET next_check_at=? WHERE season_id=?", at(currentTime.getTime() + SURVIVOR_RESULT_RETRY_MS), lifecycle.season_id);
+    });
+  }
+  const latest = survivorLifecycle(sql);
+  return latest ? nextSurvivorDeadline(sql, latest.season_id, now) : null;
 }

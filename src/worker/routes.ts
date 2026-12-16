@@ -1,3 +1,5 @@
+import { ReadSurvivorSeason, ReadSurvivorWeek, saveSurvivorPickRequest, survivorResolutionRequest, SurvivorAuditExport, SurvivorPickSaved, SurvivorResolutionApplied } from "../contracts/survivor";
+import { nflWeekNumber } from "../odds/nfl-schedule";
 import { systemClock, type Clock } from "../platform/clock";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
@@ -25,7 +27,7 @@ export type RouteDependencies = {
   turnstileExpectedHostname?: string;
   /** Deliberate local-development opt-in; production must never enable it, and false or omission fails closed. */
   allowInsecureLocalAuth?: boolean;
-  /** Phase 1A enables new Survivor pools only in isolated local replay. */
+  /** New Survivor pools are enabled only in isolated local replay. */
   survivorCreationEnabled?: boolean;
   currentUser(request: Request): Promise<AuthenticatedUser | null>;
   recentlyAuthenticated?(request: Request, user: AuthenticatedUser): Promise<boolean>;
@@ -206,7 +208,36 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     return c.json(schema.parse(result));
   });
   app.get("/api/p/:slug/view", read("ReadPoolView"));
+  app.use("/api/p/:slug/survivor/*", async (c, next) => {
+    c.header("Cache-Control", "private, no-store");
+    await next();
+  });
   app.get("/api/p/:slug/survivor/view", (c) => memberRead(c, async (user) => c.json(ReadSurvivorPoolView.parse(await router.send(c.req.param("slug"), { type: "ReadSurvivorPoolView", commandId: crypto.randomUUID(), actorId: user.id })))));
+  const survivorSeasonPath = "/api/p/:slug/survivor/seasons/:seasonId";
+  const getWeek = (value: string) => /^(?:[1-9]|1[0-8])$/.test(value) ? nflWeekNumber.safeParse(Number(value)) : nflWeekNumber.safeParse(undefined);
+  app.get(survivorSeasonPath, (c) => memberRead(c, async (user) => c.json(ReadSurvivorSeason.parse(await router.send(c.req.param("slug"), {
+    type: "ReadSurvivorSeason", commandId: crypto.randomUUID(), actorId: user.id, seasonId: c.req.param("seasonId")
+  })))));
+  app.get(`${survivorSeasonPath}/weeks/:week`, (c) => memberRead(c, async (user) => {
+    const week = getWeek(c.req.param("week"));
+    if (!week.success) return jsonError(c, "INVALID_REQUEST");
+    return c.json(ReadSurvivorWeek.parse(await router.send(c.req.param("slug"), { type: "ReadSurvivorWeek", commandId: crypto.randomUUID(), actorId: user.id, seasonId: c.req.param("seasonId"), week: week.data })));
+  }));
+  app.get(`${survivorSeasonPath}/export`, (c) => memberRead(c, async (user) => c.json(SurvivorAuditExport.parse(await router.send(c.req.param("slug"), {
+    type: "ReadSurvivorExport", commandId: crypto.randomUUID(), actorId: user.id, seasonId: c.req.param("seasonId")
+  })))));
+  app.post(`${survivorSeasonPath}/weeks/:week/pick`, (c) => mutation(c, async (user) => {
+    const week = getWeek(c.req.param("week"));
+    const input = saveSurvivorPickRequest.safeParse(await c.req.json().catch(() => null));
+    if (!week.success || !input.success) return jsonError(c, "INVALID_REQUEST");
+    const { idempotencyKey, ...terms } = input.data;
+    return c.json(SurvivorPickSaved.parse(await router.send(c.req.param("slug"), { type: "SaveSurvivorPick", commandId: idempotencyKey, actorId: user.id, seasonId: c.req.param("seasonId"), week: week.data, ...terms })));
+  }));
+  app.post(`${survivorSeasonPath}/resolutions`, (c) => mutation(c, async (user) => {
+    const input = survivorResolutionRequest.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return jsonError(c, "INVALID_REQUEST");
+    return c.json(SurvivorResolutionApplied.parse(await router.send(c.req.param("slug"), { type: "ResolveSurvivorHold", commandId: input.data.idempotencyKey, actorId: user.id, seasonId: c.req.param("seasonId"), resolution: input.data.resolution })));
+  }));
   app.get("/api/p/:slug/standings", read("ReadStandings"));
   app.get("/api/p/:slug/activity", read("ReadActivity"));
   app.get("/api/p/:slug/scores", (c) => memberRead(c, async (user) => {
