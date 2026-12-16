@@ -182,7 +182,7 @@ it("keeps Survivor picks off commissioner, archive, export, queue, and projectio
   expect(JSON.stringify((await f.read("ben", 1)).body)).not.toContain("resolution-private-key");
 });
 
-it.each(["schedule", "provider"])("never reveals a pick or freezes the roster from a %s cancellation after a retained lock", async source => {
+it.each(["schedule", "provider", "commissioner"])("never reveals a pick or freezes the roster from a %s cancellation after a retained lock", async source => {
   const f = await survivorFixture();
   const [next, first] = f.week(1).games;
   await f.publish(f.week(1).publishAt);
@@ -194,12 +194,15 @@ it.each(["schedule", "provider"])("never reveals a pick or freezes the roster fr
   const postponed = { id: first.id, at: postponedAt, status: "postponed" as const };
   await f.publish(postponedAt, [postponed]);
   await f.drain();
-  await f.publish(cancelledAt, source === "provider" ? [postponed, { id: first.id, at: cancelledAt, status: "cancelled" }] : [postponed]);
+  // A scoreless in_progress row at the original kickoff can be clock-derived.
+  await f.publish(cancelledAt, [postponed, { id: first.id, at: cancelledAt, status: source === "provider" ? "cancelled" : "in_progress" }]);
   if (source === "schedule") expect(await f.revise({ seasonYear: 2026, phase: "regular", revision: 3,
     review: { reference: "Official bulletin", reviewer: "Fixture", reason: "Postponed game canceled" },
     weeks: weeks.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id) })),
     games: weeks.flatMap(week => week.games.map(game => ({ id: game.id, week: week.number, home: game.home, away: game.away,
       kickoff: game.kickoff, status: game.id === first.id ? "cancelled" : "scheduled", providerEventId: week.number === 1 ? game.id : null }))) })).toEqual({ published: true });
+  if (source === "commissioner") expect(await f.admin({ idempotencyKey: "cancel-postponed", resolution: { action: "record_result", gameId: first.id, expectedResultId: null,
+    result: { status: "cancelled", homeScore: null, awayScore: null }, reason: "Official bulletin canceled the unstarted game" } })).toMatchObject({ status: 200 });
   await f.drain();
   const cam = await f.join("cam");
   for (const who of ["ada", "ben", "cam"]) {
@@ -217,4 +220,27 @@ it.each(["schedule", "provider"])("never reveals a pick or freezes the roster fr
   expect(after.standings.map(entry => entry.memberId)).toContain(cam);
   expect(after.viewer.pick).toMatchObject({ grade: "void" });
   expect(after.slate.picks.map(pick => pick.memberId)).not.toContain(f.ben);
+});
+
+it("publishes only frozen Survivor entries' picks while retaining excluded revisions in backup", async () => {
+  const f = await survivorFixture();
+  const [, first] = f.week(1).games;
+  const cam = await f.join("cam");
+  expect(await f.open()).toMatchObject({ status: 200 });
+  for (const who of ["ben", "cam"]) expect(await f.pick(who, first, 0, `saved-${who}`)).toMatchObject({ status: 200 });
+  expect(ReadSurvivorWeek.parse((await f.read("cam", 1)).body)).toMatchObject({ slate: { picks: [] }, viewer: { pick: { memberId: cam, gameId: first.id } } });
+  expect(await f.call("ada", `/admin/members/${cam}/suspend`, { idempotencyKey: "suspend-before-kickoff" })).toMatchObject({ status: 200 });
+  await f.advance(first.kickoff);
+  expect(await f.call("ada", `/admin/members/${f.ben}/suspend`, { idempotencyKey: "suspend-at-kickoff" })).toMatchObject({ status: 200 });
+  await f.drain();
+  expect(await f.call("ada", `/admin/members/${cam}/restore`, { idempotencyKey: "restore-excluded-member" })).toMatchObject({ status: 200 });
+  for (const who of ["ada", "cam"]) {
+    const view = ReadSurvivorWeek.parse((await f.read(who, 1)).body);
+    expect(view.standings.map(entry => entry.memberId).sort()).toEqual([f.ada, f.ben].sort());
+    expect(view.slate.picks.map(pick => pick.memberId)).toEqual([f.ben]);
+    const audit = SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body);
+    expect(audit.slates[0].picks.map(pick => pick.memberId)).toEqual([f.ben]);
+  }
+  const backup = await f.backup().then(response => response.json());
+  expect(backup).toMatchObject({ tables: { survivor_pick_revision: expect.arrayContaining([expect.objectContaining({ member_id: cam, game_id: first.id })]) } });
 });

@@ -286,7 +286,15 @@ async function playSurvivorWeek(driver: SurvivorBrowserReplay, week: Week, repor
     expect(lastLock.standings.find(row => row.memberId === driver.id("Cam"))).toMatchObject({ status: "eliminated", eliminatedWeek: 1, elimination: "miss" });
     expect(lastLock.slate.settledAt).toBeNull();
   }
-  if (number === 18) await driver.compareWeek(report, "beforeLastFinal");
+  if (number === 18) {
+    await driver.compareWeek(report, "beforeLastFinal");
+    if (mode === "baseline") {
+      const page = driver.page("Cam"); // eliminated members also follow live and archived picks
+      await page.goto(`${driver.pool}/picks`);
+      await expect(page.getByRole("heading", { name: "Week 18 picks" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Season archive" })).toHaveCount(0);
+    }
+  }
 
   await driver.finalizeAt(settleAt(week), report, observations);
   const settled = await driver.compareWeek(report, mode === "tie" ? "weekOneTie" : mode === "wipeout" && number === 18 ? "wipeoutSharedWin" : "final");
@@ -311,12 +319,14 @@ async function checkSurvivorArchiveAndRollover(driver: SurvivorBrowserReplay, re
   expect(closed.weeks).toHaveLength(18);
   expect(closed.weeks.map(row => row.settledAt)).toEqual(weeks.map(settleAt));
   const page = driver.page("Cam"); // eliminated members keep access
-  await page.goto(`${driver.pool}/standings`);
-  const finalTable = page.getByRole("table", { name: "Final standings" });
-  await expect(finalTable.getByRole("row", { name: /^Ada Winner/ })).toBeVisible();
-  await page.getByRole("link", { name: "View archive" }).click();
+  const documentTimeOrigin = await page.evaluate(() => performance.timeOrigin);
+  await page.getByRole("button", { name: "Refresh weekly picks" }).click();
+  await page.getByRole("link", { name: "Season archive", exact: true }).click();
   await expect(page).toHaveURL(`${driver.pool}/history/${closedId}`);
   await expect(page.getByRole("heading", { name: "Picks by week" })).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentTimeOrigin);
+  const finalTable = page.getByRole("table", { name: "Final standings" });
+  await expect(finalTable.getByRole("row", { name: /^Ada Winner/ })).toBeVisible();
   const archiveLink = page.getByRole("link", { name: "View season audit export (JSON)" });
   await expect(archiveLink).toHaveAttribute("href", `/api/p/${survivorSlug}/survivor/seasons/${closedId}/export`);
   const archived = await driver.audit("Cam");
@@ -327,6 +337,9 @@ async function checkSurvivorArchiveAndRollover(driver: SurvivorBrowserReplay, re
   await expect(page.getByRole("heading", { name: "Week 18 picks" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Revealed picks" }).getByRole("rowheader")).toHaveCount(2);
   await expect(page.getByRole("button", { name: "Save pick" })).toHaveCount(0);
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Standings", exact: true }).click();
+  await expect(page.getByRole("table", { name: "Final standings" }).getByRole("row", { name: /^Ada Winner/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: "View archive", exact: true })).toHaveAttribute("href", `/p/${survivorSlug}/history/${closedId}`);
 
   const next = rolloverWeeks[0];
   await driver.advance(next.publishAt);

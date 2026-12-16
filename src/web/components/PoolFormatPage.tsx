@@ -10,7 +10,8 @@ type Pages = { share?: ComponentType; survivor: ComponentType<SurvivorPoolProps>
 /** The gate is authoritative for routing; the Survivor member read separately authorizes data and controls. */
 export function PoolFormatPage(pages: Pages) {
   const { slug = "" } = useParams();
-  return <PoolFormatEntry key={slug} slug={slug} {...pages}/>;
+  const { pathname } = useLocation();
+  return <PoolFormatEntry key={pathname} slug={slug} {...pages}/>;
 }
 
 function PoolFormatEntry({ slug, share: Share, survivor: Survivor }: Pages & { slug: string }) {

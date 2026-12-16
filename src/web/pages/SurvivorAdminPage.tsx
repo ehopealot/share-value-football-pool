@@ -151,7 +151,7 @@ function HoldResolutionForm({ hold, data, disabled, superseded, resolve }: { hol
       event.preventDefault(); if (action && reason.trim()) void resolve({ action, holdId: hold.id, reason: reason.trim() });
     }}>
       {hold.kind === "delayed_results" && <p>Acknowledging the delay reopens only future eligible games.</p>}
-      {hold.kind === "no_eligible_games" && <p>Resume if reviewed future games are available. Waive misses only if none remain and the roster is frozen.</p>}
+      {hold.kind === "no_eligible_games" && <p>Resume if reviewed future games are available. Otherwise, once the roster is frozen, record a waiver. If a game was canceled after the last chance to replace it, only the displaced picks are excused.</p>}
       <label>Resolution<select required value={action ?? ""} disabled={disabled} onChange={event => setAction(actions.find(action => action === event.target.value))}>
         <option value="">Choose an action</option>{actions.map(action => <option key={action} value={action} disabled={action === "waive_misses" && !data.rosterFrozenAt}>{survivorActionLabel[action]}</option>)}
       </select></label>

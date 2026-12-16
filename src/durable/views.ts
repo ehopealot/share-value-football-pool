@@ -1,7 +1,7 @@
 import { ReadSurvivorSeason, ReadSurvivorWeek, SurvivorAuditExport } from "../contracts/survivor";
 import { nflTeamName } from "../odds/nfl-schedule";
 import { survivorPickLocked } from "../domain/survivor";
-import type { SurvivorEntry, SurvivorGame, SurvivorHold, SurvivorPick, SurvivorResultRow, SurvivorWeek } from "./pick-commands";
+import { survivorGameAvailable, type SurvivorEntry, type SurvivorGame, type SurvivorHold, type SurvivorPick, type SurvivorResultRow, type SurvivorWeek } from "./pick-commands";
 import { effectiveLegOdds } from "../domain/parlay";
 import { weekStartOf } from "../domain/betting-week";
 import { ReadSurvivorPoolView } from "../contracts/http";
@@ -148,7 +148,7 @@ export function shapeSurvivorSeason(sql: SqlStorage, seasonId: string, commandVe
 }
 
 // Shared by week/archive picks and exported grade evidence. A reached lock alone does not reveal a pick.
-const survivorRevealedPick = "w.opened_at IS NOT NULL AND g.prelock_cancel=0 AND g.revealed_at<=?";
+const survivorRevealedPick = "e.member_id IS NOT NULL AND w.opened_at IS NOT NULL AND g.prelock_cancel=0 AND g.revealed_at<=?";
 
 function shapeSurvivorSlate(sql: SqlStorage, seasonId: string, week: number, read: ReturnType<typeof survivorSeasonRead>, now: string, viewer?: string) {
   const round = read.weeks.find(row => row.week === week);
@@ -159,13 +159,14 @@ function shapeSurvivorSlate(sql: SqlStorage, seasonId: string, week: number, rea
   const picks = sql.exec<SurvivorPick & { grade: string | null; revealed: number }>(`SELECT p.*, a.grade, CASE WHEN ${survivorRevealedPick} THEN 1 ELSE 0 END AS revealed
     FROM survivor_pick p JOIN survivor_week w ON w.season_id=p.season_id AND w.week=p.week
     JOIN survivor_game g ON g.season_id=p.season_id AND g.game_id=p.game_id
+    LEFT JOIN survivor_entry e ON e.season_id=p.season_id AND e.member_id=p.member_id
     LEFT JOIN survivor_grade a ON a.season_id=p.season_id AND a.week=p.week AND a.member_id=p.member_id
     WHERE p.season_id=? AND p.week=? AND (p.member_id=? OR (${survivorRevealedPick})) ORDER BY p.member_id`, now, seasonId, week, viewer ?? null, now).toArray();
   const visible = (pick: SurvivorPick & { grade: string | null }) => ({ memberId: pick.member_id, gameId: pick.game_id, teamId: pick.team_id, savedAt: pick.saved_at,
     grade: pick.grade === "miss" || pick.grade === "excused" ? null : pick.grade });
   const owned = picks.find(pick => pick.member_id === viewer);
   const ownGame = owned ? byId.get(owned.game_id) : undefined;
-  const available = (game: SurvivorGame) => open && game.status === "scheduled" && !game.prelock_cancel && game.result_id === null && game.revealed_at === null && !survivorPickLocked(game.lock_at, now);
+  const available = (game: SurvivorGame) => open && survivorGameAvailable(game, now);
   return { open, owned: owned && ownGame ? { ...visible(owned), revision: owned.revision, editable: open && ownGame.revealed_at === null && (Boolean(ownGame.prelock_cancel) || (ownGame.status === "postponed" && ownGame.lock_at === null) || !survivorPickLocked(ownGame.lock_at, now)), needsReplacement: Boolean(ownGame.prelock_cancel) } : null,
     slate: { week, openedAt: round.opened_at, settledAt: round.settled_at, missedAt: round.missed_at, missesWaived: Boolean(round.waived),
       scheduleRevision: games[0]?.revision ?? null, nextLockAt: games.filter(available).flatMap(game => game.lock_at ?? []).sort()[0] ?? null,
@@ -191,6 +192,7 @@ export function shapeSurvivorExport(sql: SqlStorage, seasonId: string, commandVe
   const results = sql.exec<SurvivorResultRow>("SELECT * FROM survivor_result WHERE season_id=? ORDER BY id", seasonId).toArray().map(row => ({ gameId: row.game_id, evidence: resultEvidence(row) }));
   const gradeHistory = sql.exec(`SELECT h.week, h.member_id AS memberId, h.grade, h.game_id AS gameId, h.team_id AS teamId,
     h.result_id AS resultId, h.graded_at AS gradedAt FROM survivor_grade_history h JOIN survivor_week w USING (season_id, week)
+    JOIN survivor_entry e ON e.season_id=h.season_id AND e.member_id=h.member_id
     LEFT JOIN survivor_game g ON g.season_id=h.season_id AND g.game_id=h.game_id
     WHERE h.season_id=? AND h.grade IS NOT NULL AND w.opened_at IS NOT NULL AND (h.game_id IS NULL OR (${survivorRevealedPick})) ORDER BY h.id`, seasonId, now).toArray();
   const annotations = sql.exec<{ authorDisplayName: string; text: string; createdAt: string }>(`SELECT m.display_name AS authorDisplayName, a.text, a.created_at AS createdAt
