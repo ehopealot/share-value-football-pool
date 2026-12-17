@@ -1,5 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerApp } from "../../src/worker/app";
 import { RateLimiter } from "../../src/security/rate-limit";
@@ -39,7 +40,7 @@ const espnFetcher = () => vi.fn(async (url: string | URL | Request) => {
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
-  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
   await bindings.DB.exec("DELETE FROM market_offer; DELETE FROM sports_event; DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; INSERT OR IGNORE INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner', 'Owner', 'owner-matchup@example.test', 1, 0, 0), ('member', 'Member', 'member-matchup@example.test', 1, 0, 0);");
 });
 afterEach(() => vi.useRealTimers());

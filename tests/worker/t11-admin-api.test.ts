@@ -1,5 +1,6 @@
 import { applyD1Migrations, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createWorkerApp } from "../../src/worker/app";
 import { runSettlementAlarm } from "../../src/durable/alarm";
@@ -42,7 +43,7 @@ const placeWager = async (poolId: string, actorId: string, wagerId: string, even
 };
 
 beforeEach(async () => {
-  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
   await bindings.DB.exec("DELETE FROM market_offer; DELETE FROM sports_event; DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; INSERT OR IGNORE INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner', 'Owner', 'owner-t11@example.test', 1, 0, 0), ('member', 'Member', 'member-t11@example.test', 1, 0, 0), ('stranger', 'Stranger', 'stranger-t11@example.test', 1, 0, 0);");
 });
 

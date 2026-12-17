@@ -1,4 +1,5 @@
-import { shapeAuditExportWagers } from "../durable/views";
+import { survivorTableNames } from "../durable/schema";
+import { shapeAuditExportWagers, shapeSurvivorExport } from "../durable/views";
 
 type Row = Record<string, SqlStorageValue>;
 const rows = (sql: SqlStorage, statement: string, ...params: SqlStorageValue[]) => [...sql.exec<Row>(statement, ...params)];
@@ -32,8 +33,18 @@ function sharedAuditExport(sql: SqlStorage): Record<string, unknown> {
   };
 }
 
+/** Member-only, viewer-neutral evidence: no owner's unpublished picks or internal replay keys. */
+export function memberSurvivorAuditExport(sql: SqlStorage, seasonId: string, version: string, now: string) {
+  return shapeSurvivorExport(sql, seasonId, version, now);
+}
+
 /** Infrastructure-only backup source whose raw rows include mutable operational state and immutable audit history. */
-export function infrastructureAuditExport(sql: SqlStorage): Record<string, unknown> {
+export function infrastructureAuditExport(sql: SqlStorage, alarmAt: string | null = null): Record<string, unknown> {
+  if (rows(sql, "SELECT pool_type FROM pool LIMIT 1")[0]?.pool_type === "survivor") {
+    // This allowlist is deliberately separate from member shaping and contains confidential authority.
+    const tables = ["pool", "member", "season", ...survivorTableNames, "message_board_entry", "message_board_read", "season_annotation", "administration_audit", "processed_command", "outbox"] as const;
+    return { format: "survivor-infrastructure-v1", alarmAt, tables: Object.fromEntries(tables.map(table => [table, rows(sql, `SELECT * FROM ${table} ORDER BY rowid`)])) };
+  }
   const orphanSnapshot = rows(sql, "SELECT wager_leg_snapshot.wager_leg_id FROM wager_leg_snapshot LEFT JOIN wager_leg ON wager_leg.id = wager_leg_snapshot.wager_leg_id WHERE wager_leg.id IS NULL LIMIT 1")[0];
   if (orphanSnapshot) throw new Error(`WAGER_LEG_SNAPSHOT_ORPHAN:${String(orphanSnapshot.wager_leg_id)}`);
   const missingSnapshot = rows(sql, "SELECT wager_leg.id FROM wager_leg LEFT JOIN wager_leg_snapshot ON wager_leg_snapshot.wager_leg_id = wager_leg.id WHERE wager_leg_snapshot.wager_leg_id IS NULL LIMIT 1")[0];

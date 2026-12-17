@@ -1,5 +1,6 @@
 import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerApp } from "../../src/worker/app";
 import { infrastructureAuditExport, memberAuditExport } from "../../src/services/audit-export";
@@ -20,7 +21,7 @@ async function pool(poolId: string, slug: string): Promise<void> {
 const stateFor = <T>(poolId: string, callback: (state: DurableObjectState) => T) => runInDurableObject(bindings.POOL_DO.get(bindings.POOL_DO.idFromName(poolId)), (_instance, state) => callback(state));
 
 beforeEach(async () => {
-  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
   await bindings.DB.exec("DELETE FROM backup_cursor; DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; INSERT OR IGNORE INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner', 'Owner', 'owner@example.test', 1, 0, 0), ('member', 'Member', 'member@example.test', 1, 0, 0), ('viewer', 'Viewer', 'viewer@example.test', 1, 0, 0), ('outsider', 'Outsider', 'outsider@example.test', 1, 0, 0);");
 });
 

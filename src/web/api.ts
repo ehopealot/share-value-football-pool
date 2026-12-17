@@ -1,4 +1,6 @@
-import { auditExportResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, ReadPoolView, ReadStandings, ReadActivity, ReadMyWagers, ReadSeasonHistory, ReadMessageBoardResponse, MessageBoardMutationResponse, MessageBoardPostResponse, shareOrderQuoteSnapshot, straightWagerQuoteSnapshot, teaserWagerQuoteSnapshot, parlayWagerQuoteSnapshot, straightWagerPlacementRequest, teaserWagerPlacementRequest, parlayWagerPlacementRequest, straightWagerQuoteRequest, teaserWagerQuoteRequest, parlayWagerQuoteRequest, shareOrderQuoteRequest, executeShareOrderRequest, type AuditExportResponse, type OddsBoardResponse as OddsBoardResponseType, type EspnMatchupResponse as EspnMatchupResponseType, type EspnBoxScoreResponse as EspnBoxScoreResponseType, type PoolExposureResponse as PoolExposureResponseType, type ReadPoolView as ReadPoolViewType, type ReadStandings as ReadStandingsType, type ReadActivity as ReadActivityType, type ReadMyWagers as ReadMyWagersType, type ReadSeasonHistory as ReadSeasonHistoryType } from "../contracts/http";
+import type { PoolType } from "../contracts/commands";
+import { ReadSurvivorSeason, ReadSurvivorWeek, SurvivorPickSaved, SurvivorResolutionApplied, type saveSurvivorPickRequest, type survivorResolutionRequest } from "../contracts/survivor";
+import { auditExportResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, ReadPoolView, ReadSurvivorPoolView, ReadStandings, ReadActivity, ReadMyWagers, ReadSeasonHistory, ReadMessageBoardResponse, MessageBoardMutationResponse, MessageBoardPostResponse, shareOrderQuoteSnapshot, straightWagerQuoteSnapshot, teaserWagerQuoteSnapshot, parlayWagerQuoteSnapshot, straightWagerPlacementRequest, teaserWagerPlacementRequest, parlayWagerPlacementRequest, straightWagerQuoteRequest, teaserWagerQuoteRequest, parlayWagerQuoteRequest, shareOrderQuoteRequest, executeShareOrderRequest, type AuditExportResponse, type OddsBoardResponse as OddsBoardResponseType, type EspnMatchupResponse as EspnMatchupResponseType, type EspnBoxScoreResponse as EspnBoxScoreResponseType, type PoolExposureResponse as PoolExposureResponseType, type ReadPoolView as ReadPoolViewType, type ReadStandings as ReadStandingsType, type ReadActivity as ReadActivityType, type ReadMyWagers as ReadMyWagersType, type ReadSeasonHistory as ReadSeasonHistoryType } from "../contracts/http";
 import { z } from "zod";
 import { BETTING_CLOSED_MESSAGE } from "../domain/betting-week";
 
@@ -94,6 +96,66 @@ export const errorMessage = (error: unknown) => {
   if (!(error instanceof ApiError)) return "Service unavailable.";
   const messages: Record<string, string> = { BETTING_CLOSED: BETTING_CLOSED_MESSAGE, LINE_CHANGED: "Line changed.", SUSPENDED: "Pool access suspended.", INSUFFICIENT_SHARES: "Not enough shares.", SIDE_BET_LIMIT: "Side bet limit reached.", WHOLE_SHARE_RISK_REQUIRED: "Whole shares required.", MARKET_STALE: "Odds are stale.", MARKET_UNAVAILABLE: "Market unavailable.", MARKET_LOCKED: "Event has started.", WAGER_NOT_STARTED: "Wager has not started.", SEASON_CLOSED: "Season is closed.", SEASON_NOT_ACTIVE: "No active season.", SEASON_NOT_CLOSED: "Season is not closed.", ORDER_QUOTE_STALE: "Share price changed.", ORDER_REVERSAL_INSUFFICIENT_AVAILABLE_SHARES: "Not enough shares to reverse this order.", RECENT_AUTH_REQUIRED: "Sign in again.", IDEMPOTENCY_CONFLICT: "Duplicate request.", MESSAGE_BOARD_POST_NOT_FOUND: "That post is no longer available.", MESSAGE_BOARD_REPLY_NOT_ALLOWED: "Replies can only be added to a top-level post.", REQUEST_FAILED: "Service unavailable.", POOL_NOT_AVAILABLE: "Pool unavailable.", POOL_UNAVAILABLE: "Pool unavailable." };
   return sideExposureLimitMessage(error) ?? messages[error.code] ?? `Request failed: ${error.code}.`;
+};
+
+const survivorErrors: Record<string, string> = {
+  UNAUTHENTICATED: "Sign in to access this pool.",
+  FORBIDDEN: "You do not have access to this pool or action.",
+  SEASON_NOT_FOUND: "This season is not available.",
+  SEASON_NOT_ACTIVE: "This season is no longer active.",
+  SEASON_NOT_DRAFT: "This season is no longer a draft.",
+  NFL_SCHEDULE_UNVERIFIED: "The reviewed NFL schedule is not ready for this action. Try again after the schedule is published.",
+  NFL_SEASON_ALREADY_EXISTS: "This NFL season year is already in use.",
+  OVERLAPPING_SEASON: "This pool already has an active or draft season.",
+  SURVIVOR_SEASON_YEAR_OUT_OF_ORDER: "Choose an NFL year later than the last closed season.",
+  SURVIVOR_DRAFT_ID_RETIRED: "That draft was abandoned. Submit again to create a new draft.",
+  SURVIVOR_WEEK_ONE_STARTED: "Week 1 has already started. This NFL season can no longer be opened.",
+  SURVIVOR_WEEK_NOT_AVAILABLE: "The reviewed schedule for this week is not available yet.",
+  SURVIVOR_WEEK_NOT_OPEN: "This week is no longer open for picks.",
+  SURVIVOR_SCHEDULE_CONFLICT: "The official schedule changed. Check the refreshed slate.",
+  SURVIVOR_ON_HOLD: "The season is on hold. Check the standings for details.",
+  SURVIVOR_NO_ENTRY: "You do not have an entry in this season.",
+  SURVIVOR_ELIMINATED: "Your entry has been eliminated.",
+  SURVIVOR_REVISION_STALE: "Your pick changed in another session. Check your saved pick before choosing again.",
+  SURVIVOR_PICK_LOCKED: "The saved or selected game is locked. Check the latest slate.",
+  SURVIVOR_GAME_UNAVAILABLE: "This game is no longer available. Check the latest slate.",
+  SURVIVOR_TEAM_ALREADY_USED: "You have already used this team this season.",
+  SURVIVOR_INVALID_SELECTION: "This team is not on the current slate for that game.",
+  SURVIVOR_GAME_NOT_LOCKED: "This game is not eligible for a recorded result.",
+  SURVIVOR_GAME_NOT_STARTED: "A final score requires a recorded kickoff. Verify the official game status first.",
+  SURVIVOR_RESULT_STALE: "The result evidence changed. Review the latest result before trying again.",
+  SURVIVOR_HOLD_STALE: "That hold is no longer open. Review the latest evidence.",
+  SURVIVOR_RESTORATION_DOWNSTREAM_LOCKED: "A game in a later week is already locked. Keep the settled result and record your reason.",
+  SURVIVOR_INVALID_RESOLUTION: "That action does not resolve this hold. Review the available actions.",
+  SURVIVOR_REVIEW_PENDING: "Resolve the pending correction review before taking this action.",
+  SURVIVOR_RESULTS_UNRESOLVED: "The prior week or a correction is still unresolved. Address that first.",
+  SURVIVOR_NO_ELIGIBLE_GAMES: "No future eligible games are available on the reviewed slate yet.",
+  SURVIVOR_GAMES_AVAILABLE: "Future games are available. Resume the week instead of waiving misses.",
+  SURVIVOR_ROSTER_NOT_FROZEN: "Week 1 needs a verified kickoff before the roster can be frozen and misses can be waived.",
+  SURVIVOR_SEASON_IMMUTABLE: "This archive is frozen because a later season is open.",
+  IDEMPOTENCY_CONFLICT: "This command was already used for different terms. Review the latest state before trying again."
+};
+export const survivorErrorMessage = (error: unknown) => error instanceof ApiError ? survivorErrors[error.code] ?? errorMessage(error) : errorMessage(error);
+const survivorRefreshCodes = new Set([
+  "IDEMPOTENCY_CONFLICT", "SEASON_NOT_ACTIVE", "SEASON_NOT_DRAFT", "OVERLAPPING_SEASON", "SURVIVOR_REVISION_STALE", "SURVIVOR_PICK_LOCKED", "SURVIVOR_GAME_UNAVAILABLE",
+  "SURVIVOR_TEAM_ALREADY_USED", "SURVIVOR_INVALID_SELECTION", "SURVIVOR_NO_ENTRY", "SURVIVOR_ELIMINATED", "SURVIVOR_WEEK_NOT_OPEN", "SURVIVOR_ON_HOLD",
+  "NFL_SCHEDULE_UNVERIFIED", "SURVIVOR_SCHEDULE_CONFLICT", "SURVIVOR_RESULT_STALE", "SURVIVOR_HOLD_STALE", "SURVIVOR_REVIEW_PENDING", "SURVIVOR_SEASON_IMMUTABLE",
+  "SURVIVOR_NO_ELIGIBLE_GAMES", "SURVIVOR_GAMES_AVAILABLE", "SURVIVOR_ROSTER_NOT_FROZEN", "SURVIVOR_RESULTS_UNRESOLVED", "SURVIVOR_GAME_NOT_LOCKED", "SURVIVOR_GAME_NOT_STARTED", "SURVIVOR_RESTORATION_DOWNSTREAM_LOCKED"
+]);
+export const survivorCommandRecovery = (error?: { code?: string; status?: number }) => {
+  if (!error?.status || error.status >= 500 || error.status === 429) return "retry";
+  if (error.status === 401 || error.status === 403 || (error.code && survivorRefreshCodes.has(error.code))) return "refresh";
+  return "edit";
+};
+
+export type SurvivorPickRequest = z.infer<typeof saveSurvivorPickRequest>;
+export type SurvivorResolutionRequest = z.infer<typeof survivorResolutionRequest>;
+export type MemberPoolView = ReadPoolViewType | ReadSurvivorPoolView;
+export const isSurvivorPoolView = (view: MemberPoolView): view is ReadSurvivorPoolView => "poolType" in view.pool && view.pool.poolType === "survivor";
+export const survivorSeasonEndpoint = (slug: string, seasonId: string) => `/api/p/${encodeURIComponent(slug)}/survivor/seasons/${encodeURIComponent(seasonId)}`;
+const checkedSurvivorSeason = <T extends { seasonId: string }>(seasonId: string, value: T): T => {
+  if (value.seasonId !== seasonId) throw new ApiError("SURVIVOR_RESPONSE_MISMATCH", 502);
+  return value;
 };
 
 type StraightQuoteRequest = z.infer<typeof straightWagerQuoteRequest>;
@@ -205,8 +267,8 @@ export type OpsSummary = {
 };
 export type PoolInspection = { initialized: boolean; status: "observed" | "unknown"; sampledAt: string; reconciliationRetryAt: string | null; discoveryRetryAt: string | null; outboxRetryAt: string | null; alarmAt: string | null; pendingReconciliationCount: number; pendingOutboxCount: number; exhaustedOutboxCount: number; exhaustedOutboxCategories: string[] };
 
-export type Membership = { poolId: string; slug: string; poolName: string; role: string; status: string; projectionVersion: string };
-export type PoolGate = { membership: "member"; offseason?: boolean } | { membership: "joinable"; poolName: string; signupsOpen: true } | { membership: "closed"; signupsOpen: false };
+export type Membership = { poolId: string; slug: string; poolName: string; poolType: PoolType; role: string; status: string; projectionVersion: string };
+export type PoolGate = { membership: "member"; poolType: PoolType; offseason?: boolean } | { membership: "joinable"; poolName: string; signupsOpen: true } | { membership: "closed"; signupsOpen: false };
 type Turnstile = { turnstileToken?: string };
 
 export type Session = { user?: { id: string; name: string; email: string } };
@@ -248,10 +310,37 @@ export const api = {
   signOut: () => json("/api/auth/sign-out", { method: "POST", body: JSON.stringify({}) }),
   forgotPassword: (email: string, next: string) => json("/api/auth/request-password-reset", { method: "POST", body: JSON.stringify({ email, redirectTo: `${location.origin}/reset-password?next=${encodeURIComponent(next)}` }) }),
   resetPassword: (token: string, newPassword: string) => json("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ token, newPassword }) }),
-  createPool: (input: { poolName: string; slug: string; password: string; idempotencyKey: string } & Turnstile) => json<{ slug: string }>("/api/pools", { method: "POST", body: JSON.stringify(input) }),
+  createPool: async (input: { poolName: string; slug: string; password: string; idempotencyKey: string; poolType?: PoolType } & Turnstile) => {
+    const result = await json<{ slug: string; poolType: PoolType; status: string }>("/api/pools", { method: "POST", body: JSON.stringify(input) });
+    if (result.status === "initializing") throw new ApiError("POOL_INITIALIZING", 503);
+    if (result.status !== "ready") throw new ApiError("POOL_UNAVAILABLE", 503);
+    return result;
+  },
   joinPool: (slug: string, password: string, idempotencyKey: string, security: Turnstile) => json(`/api/p/${encodeURIComponent(slug)}/join`, { method: "POST", body: JSON.stringify({ password, idempotencyKey, ...security }) }),
   updateNickname: (slug: string, displayName: string, idempotencyKey: string) => api.command(slug, "/nickname", { displayName, idempotencyKey }),
   poolView: async (slug: string): Promise<ReadPoolViewType> => ReadPoolView.parse(await json<unknown>(`/api/p/${encodeURIComponent(slug)}/view`, { method: "GET", headers: {} })),
+  survivorPoolView: async (slug: string): Promise<ReadSurvivorPoolView> => ReadSurvivorPoolView.parse(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/survivor/view`)),
+  memberPoolView: async (slug: string): Promise<MemberPoolView> => {
+    try { return await api.poolView(slug); }
+    catch (error) {
+      // PoolDO checks active membership before returning WRONG_POOL_FORMAT.
+      if (!(error instanceof ApiError) || error.code !== "WRONG_POOL_FORMAT") throw error;
+      return api.survivorPoolView(slug);
+    }
+  },
+  survivorSeason: async (slug: string, seasonId: string) => checkedSurvivorSeason(seasonId, ReadSurvivorSeason.parse(await boundedJson<unknown>(survivorSeasonEndpoint(slug, seasonId)))),
+  survivorWeek: async (slug: string, seasonId: string, week: number) => {
+    const data = checkedSurvivorSeason(seasonId, ReadSurvivorWeek.parse(await boundedJson<unknown>(`${survivorSeasonEndpoint(slug, seasonId)}/weeks/${week}`)));
+    if (data.slate.week !== week) throw new ApiError("SURVIVOR_RESPONSE_MISMATCH", 502);
+    return data;
+  },
+  saveSurvivorPick: async (slug: string, seasonId: string, week: number, body: SurvivorPickRequest) => {
+    const saved = checkedSurvivorSeason(seasonId, SurvivorPickSaved.parse(await boundedJson<unknown>(`${survivorSeasonEndpoint(slug, seasonId)}/weeks/${week}/pick`, { method: "POST", body: JSON.stringify(body) })));
+    if (saved.week !== week || saved.gameId !== body.gameId || saved.teamId !== body.teamId || saved.revision !== body.expectedRevision + 1) throw new ApiError("SURVIVOR_RESPONSE_MISMATCH", 502);
+    return saved;
+  },
+  resolveSurvivor: async (slug: string, seasonId: string, body: SurvivorResolutionRequest) => checkedSurvivorSeason(seasonId,
+    SurvivorResolutionApplied.parse(await boundedJson<unknown>(`${survivorSeasonEndpoint(slug, seasonId)}/resolutions`, { method: "POST", body: JSON.stringify(body) }))),
   readMessageBoard: async (slug: string) => parseReadMessageBoardSuccess(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/board/read`, { method: "POST", body: JSON.stringify({}) })),
   createMessageBoardPost: async (slug: string, body: { text: string; idempotencyKey: string; announcement: boolean }) => parseMessageBoardPostSuccess(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/board/posts`, { method: "POST", body: JSON.stringify(body) })),
   replyToMessageBoardPost: async (slug: string, postId: string, body: { text: string; idempotencyKey: string }) => parseMessageBoardMutationSuccess(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/board/posts/${encodeURIComponent(postId)}/replies`, { method: "POST", body: JSON.stringify(body) })),

@@ -5,6 +5,11 @@ import type { JSONReport, JSONReportSpec, JSONReportSuite } from "@playwright/te
 // Paths are relative to Playwright's testDir; the default Chromium project is unnamed.
 const requiredCases = [
   { file: "nfl-season.spec.ts", title: "NFL season replay harness smoke: 18 weeks of canonical inputs and controlled time", project: "" },
+  { file: "nfl-season.spec.ts", title: "Survivor replay: 18 weeks, private picks, archive and clean rollover", project: "" },
+  { file: "nfl-season.spec.ts", title: "Survivor replay: a Week 1 tie eliminates", project: "" },
+  { file: "nfl-season.spec.ts", title: "Survivor replay: a Week 18 wipeout shares first after the final result", project: "" },
+  { file: "nfl-season.spec.ts", title: "Survivor replay: a corrected result after a downstream lock requires audited review", project: "" },
+  { file: "nfl-season.spec.ts", title: "Share regression: a legacy season opens, accepts a wager and settles", project: "" },
 ];
 
 function listSpecs(suites: JSONReportSuite[]): JSONReportSpec[] {

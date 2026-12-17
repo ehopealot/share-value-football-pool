@@ -1,3 +1,6 @@
+import { survivorFixture, shift } from "../fixtures/survivor-pool";
+import { weeks } from "../../e2e/fixtures/nfl-season/schedule";
+import { ReadSurvivorWeek, SurvivorAuditExport } from "../../src/contracts/survivor";
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { drainOutbox, enqueueOutbox, type PoolOutboxMessage } from "../../src/durable/outbox";
@@ -134,4 +137,153 @@ describe("PoolDO privacy and committed outbox", () => {
       expect([...state.storage.sql.exec("SELECT delivered_at, attempts, last_error FROM outbox WHERE id = 'invalid'")][0]).toEqual({ delivered_at: null, attempts: 5, last_error: "INVALID_OUTBOX_EVENT" });
     });
   }, 30_000);
+});
+
+it("keeps Survivor picks off commissioner, archive, export, queue, and projection paths until the selected kickoff", async () => {
+  const f = await survivorFixture();
+  const [a, b] = f.week(1).games;
+  expect(await f.open()).toMatchObject({ status: 200 });
+  const preSave = ReadSurvivorWeek.parse((await f.read("ada", 1)).body);
+  expect(await f.pick("ben", a, 0, "withdrawn-private-key")).toMatchObject({ status: 200 });
+  expect(await f.pick("ben", b, 1, "effective-private-key")).toMatchObject({ status: 200 });
+  const nearKickoff = shift(b.kickoff, -1);
+  await f.advance(nearKickoff);
+  await f.drain();
+  const commissioner = ReadSurvivorWeek.parse((await f.read("ada", 1)).body);
+  expect(commissioner).toMatchObject({ commandVersion: preSave.commandVersion, slate: { picks: [], withoutPick: [] }, viewer: { pick: null, usedTeamIds: [] } });
+  expect(ReadSurvivorWeek.parse((await f.read("ben", 1)).body).viewer.pick).toMatchObject({ memberId: f.ben, gameId: b.id, revision: 2 });
+  for (const who of ["ada", "ben"]) {
+    const exported = SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body);
+    expect(exported.slates[0].picks).toEqual([]);
+    expect(JSON.stringify(exported)).not.toMatch(/private-key|password_hash|pick_revision|usedTeamIds/);
+    expect(await f.call(who, "/history/season")).toMatchObject({ body: { code: "WRONG_POOL_FORMAT" } });
+    expect(await f.call(who, "/activity")).toMatchObject({ body: { code: "WRONG_POOL_FORMAT" } });
+  }
+  expect((await f.stub.fetch("https://pool.internal/internal/audit-export")).status).toBe(404);
+  expect(JSON.stringify(await f.projection().then(response => response.json()))).not.toMatch(/sim-2026-|private-key/);
+  await runInDurableObject(f.stub, (_instance, state) => {
+    const queue = JSON.stringify(state.storage.sql.exec("SELECT payload_json FROM outbox").toArray());
+    expect(queue).not.toMatch(/sim-2026-|private-key|teamId|pickRevision|SaveSurvivorPick/);
+  });
+  await f.advance(b.kickoff);
+  // Reaching a deadline never extends acceptance, but reveal waits for the recorded kickoff.
+  expect(ReadSurvivorWeek.parse((await f.read("ada", 1)).body).slate.picks).toEqual([]);
+  expect(await f.pick("ben", a, 2, "late-private-key")).toMatchObject({ body: { code: "SURVIVOR_PICK_LOCKED" } });
+  await f.drain(b.kickoff);
+  const expected = [{ memberId: f.ben, gameId: b.id, teamId: b.home, savedAt: f.week(1).publishAt, grade: null }];
+  expect(ReadSurvivorWeek.parse((await f.read("ada", 1)).body).slate.picks).toEqual(expected);
+  expect(SurvivorAuditExport.parse((await f.call("ada", "/survivor/seasons/season/export")).body).slates[0].picks).toEqual(expected);
+  expect(await f.admin({ idempotencyKey: "resolution-private-key", resolution: { action: "record_result", gameId: b.id, expectedResultId: null,
+    result: { status: "no_contest", homeScore: null, awayScore: null }, reason: "Official no-contest evidence" } })).toMatchObject({ status: 200 });
+  const publicAudit = SurvivorAuditExport.parse((await f.call("ben", "/survivor/seasons/season/export")).body);
+  expect(publicAudit.holds[0]).toMatchObject({ actorId: f.ada, reason: "Official no-contest evidence", proposedResult: { source: "commissioner" } });
+  expect(publicAudit.slates[0].picks).toEqual([{ ...expected[0], grade: "void" }]);
+  expect(JSON.stringify(publicAudit)).not.toContain("resolution-private-key");
+  expect(JSON.stringify((await f.read("ben", 1)).body)).not.toContain("resolution-private-key");
+});
+
+it.each(["schedule", "provider", "commissioner"])("never reveals a pick or freezes the roster from a %s cancellation after a retained lock", async source => {
+  const f = await survivorFixture();
+  const [next, first] = f.week(1).games;
+  await f.publish(f.week(1).publishAt);
+  await f.schedule(1);
+  expect(await f.open()).toMatchObject({ status: 200 });
+  expect(await f.pick("ben", first, 0, "postponed-private")).toMatchObject({ status: 200 });
+  const postponedAt = shift(first.kickoff, -45 * 60_000);
+  const cancelledAt = shift(first.kickoff, 45 * 60_000);
+  const postponed = { id: first.id, at: postponedAt, status: "postponed" as const };
+  await f.publish(postponedAt, [postponed]);
+  await f.drain();
+  // Let the real lock alarm sample the provider's scoreless in_progress row before anyone records a void.
+  const clockOnly = { id: first.id, at: first.kickoff, status: "in_progress" as const };
+  await f.publish(first.kickoff, [postponed, clockOnly]);
+  await f.drain();
+  const cam = await f.join("cam");
+  const expectPrivateUntilRealStart = async () => {
+    for (const who of ["ada", "ben", "cam"]) {
+      const view = ReadSurvivorWeek.parse((await f.read(who, 1)).body);
+      expect(view.rosterFrozenAt).toBeNull();
+      expect(view.slate.picks).toEqual([]);
+      expect(SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body).slates[0].picks).toEqual([]);
+    }
+  };
+  await expectPrivateUntilRealStart();
+  await f.publish(cancelledAt, [postponed, clockOnly, { id: first.id, at: cancelledAt, status: source === "provider" ? "cancelled" : "in_progress" }]);
+  if (source === "schedule") expect(await f.revise({ seasonYear: 2026, phase: "regular", revision: 3,
+    review: { reference: "Official bulletin", reviewer: "Fixture", reason: "Postponed game canceled" },
+    weeks: weeks.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id) })),
+    games: weeks.flatMap(week => week.games.map(game => ({ id: game.id, week: week.number, home: game.home, away: game.away,
+      kickoff: game.kickoff, status: game.id === first.id ? "cancelled" : "scheduled", providerEventId: week.number === 1 ? game.id : null }))) })).toEqual({ published: true });
+  if (source === "commissioner") expect(await f.admin({ idempotencyKey: "cancel-postponed", resolution: { action: "record_result", gameId: first.id, expectedResultId: null,
+    result: { status: "cancelled", homeScore: null, awayScore: null }, reason: "Official bulletin canceled the unstarted game" } })).toMatchObject({ status: 200 });
+  await f.drain();
+  await expectPrivateUntilRealStart();
+  const nextKickoff = f.week(1).games.map(game => game.kickoff).filter(kickoff => kickoff > first.kickoff).sort()[0];
+  expect(await f.pick("cam", next, 0, "valid-entry-after-cancel")).toMatchObject({ status: 200 });
+  await f.advance(nextKickoff);
+  await f.drain();
+  const after = ReadSurvivorWeek.parse((await f.read("ben", 1)).body);
+  expect(after.rosterFrozenAt).toBe(nextKickoff);
+  expect(after.standings.map(entry => entry.memberId)).toContain(cam);
+  expect(after.viewer.pick).toMatchObject({ grade: "void" });
+  expect(after.slate.picks.map(pick => pick.memberId)).not.toContain(f.ben);
+});
+
+it.each(["membership mutation", "blocked restoration"] as const)("retains an opener's postponement observed during a %s", async path => {
+  const f = await survivorFixture();
+  const [, first] = f.week(1).games;
+  await f.publish(f.week(1).publishAt);
+  await f.schedule(1);
+  expect(await f.open()).toMatchObject({ status: 200 });
+  expect(await f.pick("ben", first, 0, "private-opener")).toMatchObject({ status: 200 });
+  const revise = (revision: number, canceled: boolean) => f.revise({ seasonYear: 2026, phase: "regular", revision,
+    review: { reference: "Official bulletin", reviewer: "Fixture", reason: canceled ? "Opener provisionally canceled" : "Opener restored" },
+    weeks: weeks.map(week => ({ week: week.number, gameIds: week.games.map(game => game.id) })),
+    games: weeks.flatMap(week => week.games.map(game => ({ id: game.id, week: week.number, home: game.home, away: game.away,
+      kickoff: game.kickoff, status: canceled && game.id === first.id ? "cancelled" : "scheduled", providerEventId: week.number === 1 ? game.id : null }))) });
+  if (path === "blocked restoration") {
+    expect(await revise(3, true)).toEqual({ published: true });
+    await f.drain();
+  }
+  const postponed = { id: first.id, at: shift(first.kickoff, -45 * 60_000), status: "postponed" as const };
+  await f.publish(postponed.at, [postponed]);
+  if (path === "membership mutation") {
+    await f.join("cam"); // This is the only DO observation of the postponement.
+  } else {
+    expect(await revise(4, false)).toEqual({ published: true });
+    await f.drain();
+    const view = ReadSurvivorWeek.parse((await f.read("ada", 1)).body);
+    expect(view.slate.games.find(game => game.gameId === first.id)).toMatchObject({ result: { result: { status: "cancelled" } } });
+  }
+  await f.publish(first.kickoff); // Scoreless in_progress at the original kickoff.
+  await f.join("dee"); // Roster check on this command must agree with the following alarm's reveal check.
+  await f.drain();
+  for (const who of ["ada", "ben", "dee"]) {
+    expect(ReadSurvivorWeek.parse((await f.read(who, 1)).body)).toMatchObject({ rosterFrozenAt: null, slate: { picks: [] } });
+    expect(SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body).slates[0].picks).toEqual([]);
+  }
+  expect(ReadSurvivorWeek.parse((await f.read("ben", 1)).body).viewer.pick).toMatchObject({ gameId: first.id, revision: 1 });
+});
+
+it("publishes only frozen Survivor entries' picks while retaining excluded revisions in backup", async () => {
+  const f = await survivorFixture();
+  const [, first] = f.week(1).games;
+  const cam = await f.join("cam");
+  expect(await f.open()).toMatchObject({ status: 200 });
+  for (const who of ["ben", "cam"]) expect(await f.pick(who, first, 0, `saved-${who}`)).toMatchObject({ status: 200 });
+  expect(ReadSurvivorWeek.parse((await f.read("cam", 1)).body)).toMatchObject({ slate: { picks: [] }, viewer: { pick: { memberId: cam, gameId: first.id } } });
+  expect(await f.call("ada", `/admin/members/${cam}/suspend`, { idempotencyKey: "suspend-before-kickoff" })).toMatchObject({ status: 200 });
+  await f.advance(first.kickoff);
+  expect(await f.call("ada", `/admin/members/${f.ben}/suspend`, { idempotencyKey: "suspend-at-kickoff" })).toMatchObject({ status: 200 });
+  await f.drain();
+  expect(await f.call("ada", `/admin/members/${cam}/restore`, { idempotencyKey: "restore-excluded-member" })).toMatchObject({ status: 200 });
+  for (const who of ["ada", "cam"]) {
+    const view = ReadSurvivorWeek.parse((await f.read(who, 1)).body);
+    expect(view.standings.map(entry => entry.memberId).sort()).toEqual([f.ada, f.ben].sort());
+    expect(view.slate.picks.map(pick => pick.memberId)).toEqual([f.ben]);
+    const audit = SurvivorAuditExport.parse((await f.call(who, "/survivor/seasons/season/export")).body);
+    expect(audit.slates[0].picks.map(pick => pick.memberId)).toEqual([f.ben]);
+  }
+  const backup = await f.backup().then(response => response.json());
+  expect(backup).toMatchObject({ tables: { survivor_pick_revision: expect.arrayContaining([expect.objectContaining({ member_id: cam, game_id: first.id })]) } });
 });

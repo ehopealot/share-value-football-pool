@@ -1,6 +1,7 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
 import operationsMigration from "../../src/db/migrations/0003_operations.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ProjectionConsumer, recordQueuedProjection } from "../../src/services/projections";
 import { createWorkerApp } from "../../src/worker/app";
@@ -14,7 +15,7 @@ const message = (eventId: string, version: string): PoolOutboxMessage => ({
 });
 
 beforeEach(async () => {
-  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, { name: "0003_operations.sql", queries: operationsMigration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, { name: "0003_operations.sql", queries: operationsMigration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
   await db.exec("DELETE FROM projection_delivery; DELETE FROM projection_state; DELETE FROM membership_projection; DELETE FROM season_projection; DELETE FROM odds_ingestion; DELETE FROM ops_job_status;");
 });
 
@@ -58,7 +59,7 @@ describe("service-only projection snapshot", () => {
     await stub.fetch("https://pool.internal/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "SuspendMember", commandId: "suspend", actorId: "owner", memberId: "member" }) });
     const response = await stub.fetch("https://pool.internal/internal/projection", { headers: { "x-projection-service-token": "test-only-projection-token" } });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ poolId, commandVersion: "3", poolName: "Projection Test", members: [{ userId: "owner", displayName: "Owner", role: "commissioner", status: "active" }, { userId: "member", displayName: "Member", role: "member", status: "suspended" }], seasons: [] });
+    expect(await response.json()).toEqual({ poolId, commandVersion: "3", poolName: "Projection Test", poolType: "share", members: [{ userId: "owner", displayName: "Owner", role: "commissioner", status: "active" }, { userId: "member", displayName: "Member", role: "member", status: "suspended" }], seasons: [] });
   }, 90_000);
 });
 

@@ -1,16 +1,92 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { PoolCommand } from "../../src/durable/pool-commands";
 import { migrateAdditivePoolStorage } from "../../src/durable/schema";
 import { PoolDO } from "../../src/durable/pool-do";
+import { ReadPoolView, ReadSurvivorPoolView } from "../../src/contracts/http";
+import { NFL_REPLAY_START } from "../../src/platform/local-replay-clock";
+import { authenticatePoolSecret } from "../../src/security/pool-password";
+import initialD1 from "../../src/db/migrations/0001_initial.sql?raw";
 
-const pools = (env as unknown as { POOL_DO: DurableObjectNamespace }).POOL_DO;
-const send = async (slug: string, command: PoolCommand) => {
-  const response = await pools.get(pools.idFromName(slug)).fetch("https://pool.test/command", { method: "POST", body: JSON.stringify(command) });
+const { POOL_DO: pools, REPLAY_POOL_DO: replayPools, DB: db, POOL_COMMAND_AUTHENTICATOR_KEY: authenticator } = env as unknown as { POOL_DO: DurableObjectNamespace; REPLAY_POOL_DO: DurableObjectNamespace; DB: D1Database; POOL_COMMAND_AUTHENTICATOR_KEY: string };
+const send = async (slug: string, command: PoolCommand, namespace = pools) => {
+  const response = await namespace.get(namespace.idFromName(slug)).fetch("https://pool.test/command", { method: "POST", body: JSON.stringify(command) });
   return { status: response.status, body: await response.json() as Record<string, unknown> };
 };
 
 describe("PoolDO authority", () => {
+  it("keeps legacy InitializePool fingerprints and strict Share reads after format migration", async () => {
+    const slug = `legacy-format-${crypto.randomUUID()}`;
+    const command = { type: "InitializePool", commandId: "init", poolId: slug, slug, creatorId: "owner", creatorName: "Owner", poolName: "Legacy", password: "correct-password" } as const;
+    const initialized = await send(slug, command);
+    await runInDurableObject(pools.get(pools.idFromName(slug)), (_instance, state) => {
+      const sql = state.storage.sql;
+      // Old installations contain neither column; the initialization replay remains untouched.
+      sql.exec("ALTER TABLE pool DROP COLUMN pool_type; ALTER TABLE season DROP COLUMN nfl_season_year");
+      migrateAdditivePoolStorage(sql);
+      migrateAdditivePoolStorage(sql);
+      expect(sql.exec("SELECT pool_type FROM pool").one()).toEqual({ pool_type: "share" });
+      expect(sql.exec("SELECT request_json FROM processed_command WHERE id = 'init'").one().request_json).toBe(JSON.stringify({ ...command, password: authenticatePoolSecret(command.password, command.commandId, authenticator) }));
+      sql.exec("UPDATE processed_command SET expires_at = '1970-01-01T00:00:00.000Z' WHERE id = 'init'");
+    });
+    await send(slug, { type: "ReadPoolView", commandId: "purge-expired", actorId: "owner" });
+    expect(await send(slug, { ...command, poolType: "share" })).toEqual(initialized);
+    expect((await send(slug, { ...command, poolType: "survivor" })).body).toEqual({ code: "IDEMPOTENCY_CONFLICT" });
+    expect((await send(`${slug}-unknown`, { ...command, poolType: "picks" } as unknown as PoolCommand)).body).toEqual({ code: "INVALID_COMMAND" });
+    expect(ReadPoolView.safeParse((await send(slug, { type: "ReadPoolView", commandId: "read-share", actorId: "owner" })).body).success).toBe(true);
+    expect((await send(slug, { type: "CreateSeason", commandId: "wrong-season", actorId: "owner", seasonId: "s1", label: "2026", nflSeasonYear: 2026 })).body).toEqual({ code: "WRONG_POOL_FORMAT" });
+  });
+
+  it("lets members join an ordinary Survivor pool before drafting or opening a season", async () => {
+    const slug = `preseason-${crypto.randomUUID()}`;
+    const password = "correct-password";
+    const init = await send(slug, { type: "InitializePool", commandId: "init", poolId: slug, slug, poolType: "survivor", poolName: "Survivor", creatorId: "owner", creatorName: "Owner", password });
+    expect(init.body).toMatchObject({ status: "ready" });
+    await send(slug, { type: "JoinPool", commandId: "join", actorId: "member", displayName: "Member", password });
+    const view = await send(slug, { type: "ReadSurvivorPoolView", commandId: "view", actorId: "member" });
+    expect(view.body).toMatchObject({ activeSeason: null, nextDraftSeason: null, currentMember: { memberId: "member" } });
+  });
+
+  it("pins Survivor metadata without accepting Share commands or unverified lifecycle transitions", async () => {
+    await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: initialD1.split(";\n").filter(Boolean) }]);
+    const slug = `survivor-format-${crypto.randomUUID()}`;
+    const survivor = (command: PoolCommand) => send(slug, command, replayPools);
+    const init = { type: "InitializePool", commandId: "init", poolId: slug, slug, poolType: "survivor", poolName: "Survivor", creatorId: "owner", creatorName: "Owner", password: "correct-password" } as const;
+    const initialized = await survivor(init);
+    expect(initialized.body).toEqual({ commandVersion: "1", status: "ready" });
+    expect(await survivor(init)).toEqual(initialized);
+    expect((await survivor({ ...init, poolType: undefined })).body).toEqual({ code: "IDEMPOTENCY_CONFLICT" });
+    const view = { type: "ReadSurvivorPoolView", commandId: "read", actorId: "owner" } as const;
+    const empty = ReadSurvivorPoolView.parse((await survivor(view)).body);
+    expect(empty).toMatchObject({ pool: { poolType: "survivor" }, activeSeason: null, nextDraftSeason: null });
+    expect(empty.pool).not.toHaveProperty("maxSideBetMicros");
+    expect(empty.currentMember).not.toHaveProperty("seasonBalances");
+    expect((await survivor({ ...view, actorId: "member" })).body).toEqual({ code: "FORBIDDEN" });
+    const draft = { type: "CreateSeason", commandId: "draft", actorId: "owner", seasonId: "s1", label: "Week one", nflSeasonYear: 2026 } as const;
+    expect((await survivor({ ...draft, nflSeasonYear: undefined })).body).toEqual({ code: "NFL_SEASON_YEAR_REQUIRED" });
+    expect((await survivor({ ...draft, defaultOrder: { mode: "shares", amountMicros: "1" } })).body).toEqual({ code: "WRONG_POOL_FORMAT" });
+    expect((await survivor(draft)).body).toEqual({ commandVersion: "2" });
+    expect((await survivor({ ...draft, nflSeasonYear: 2027 })).body).toEqual({ code: "IDEMPOTENCY_CONFLICT" });
+    expect((await survivor({ type: "OpenSeason", commandId: "open", actorId: "owner", seasonId: "s1" })).body).toEqual({ code: "NFL_SCHEDULE_UNVERIFIED" });
+    expect((await survivor({ type: "CloseSeason", commandId: "close", actorId: "owner", seasonId: "s1", reason: "attempted manual closure" })).body).toEqual({ code: "WRONG_POOL_FORMAT" });
+    await survivor({ type: "JoinPool", commandId: "join", actorId: "member", displayName: "Member", password: init.password });
+    expect((await survivor({ ...view, actorId: "member" })).body).toMatchObject({ nextDraftSeason: { id: "s1", rulesetVersion: "SURVIVOR_V1", nflSeasonYear: 2026, state: "draft", createdAt: NFL_REPLAY_START }, currentMember: { memberId: "member", role: "member" } });
+    for (const command of [
+      { type: "ReadPoolView" }, { type: "ReadStandings" }, { type: "ReadActivity" }, { type: "ReadSeasonHistory", seasonId: "s1" },
+      { type: "ReadWagers" }, { type: "ReadMyWagers" }, { type: "ReadAuditExport" }, { type: "ProbePlacementReplay", placement: null },
+      { type: "QuoteShareOrder", seasonId: "s1", memberId: "owner", mode: "shares", amountMicros: "1000000" },
+      { type: "ConfirmSuperBowl", seasonId: "s1", eventId: "event" }, { type: "VoidWager", wagerId: "wager", reason: "void" },
+      { type: "UpdatePoolSettings", maxSideBetMicros: "1000000" }
+    ] as const) expect((await survivor({ ...command, commandId: `wrong-${command.type}`, actorId: "owner" })).body).toEqual({ code: "WRONG_POOL_FORMAT" });
+    await survivor({ type: "SuspendMember", commandId: "suspend", actorId: "owner", memberId: "member" });
+    expect((await survivor({ ...view, actorId: "member" })).body).toEqual({ code: "SUSPENDED" });
+    await runInDurableObject(replayPools.get(replayPools.idFromName(slug)), (_instance, state) => {
+      const sql = state.storage.sql;
+      for (const table of ["share_account", "share_order", "ledger_entry", "season_super_bowl_reconciliation"]) expect(sql.exec(`SELECT * FROM ${table}`).toArray()).toEqual([]);
+      expect(sql.exec("SELECT ruleset_version, nfl_season_year, state, opened_at, closed_at FROM season").one()).toEqual({ ruleset_version: "SURVIVOR_V1", nfl_season_year: 2026, state: "draft", opened_at: null, closed_at: null });
+    });
+  });
+
   it("runs startup migration twice over populated legacy wager and settlement tables", async () => {
     const slug = `parlay-migration-${crypto.randomUUID()}`;
     await send(slug, { type: "InitializePool", commandId: "init", poolId: slug, slug, poolName: "Migration", creatorId: "owner", creatorName: "Owner", password: "correct-password" });

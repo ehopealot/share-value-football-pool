@@ -12,13 +12,13 @@ Delegated by the operator: TypeScript end to end, deployed on Cloudflare. Use es
 
 ## Users
 
-The primary users are friends, coworkers, and other small private groups who want to compete throughout the NFL and college-football season by paper-trading sportsbook wagers. A user can hold one global account, belong to multiple pools, and create a pool as its commissioner.
+The primary users are friends, coworkers, and other small private groups who want to compete throughout football season. Share pools paper-trade NFL and college-football wagers; NFL Survivor pools pick outright NFL winners. A user can hold one global account, belong to multiple pools, and create a pool as its commissioner.
 
-A pool has exactly one commissioner. The commissioner remains a normal betting member while also controlling membership settings, season opening, share issuance, corrections, and pool administration.
+A pool has exactly one commissioner. The commissioner plays as a normal member while controlling membership settings, season opening, corrections, and pool administration. Only Share pools issue shares.
 
 ## Product Purpose
 
-Office Pool Reborn is a private football competition in which members wager virtual shares on real NFL and college-football lines. It recreates the appeal of OfficeFootballPool's former True Share format while adding straight moneylines, fixed-rule teasers, and versioned-rule parlays.
+Office Pool Reborn is a private football competition. Share recreates the appeal of OfficeFootballPool's former True Share format while adding straight moneylines, fixed-rule teasers, and versioned-rule parlays. NFL Survivor is a separate regular-season contest with one outright winner pick per week and no share accounting.
 
 The product succeeds when a private group can create and join a reusable pool, run a complete season without spreadsheet bookkeeping, understand the changing value of its shares, place and settle wagers fairly, and review an auditable history afterward.
 
@@ -30,11 +30,15 @@ Unlike a pick'em pool, each member manages a virtual share position against a pa
 
 Members check a shared odds board throughout football season, place whole-share straight wagers, parlays, or teasers before kickoff, and follow standings and revealed selections as games begin. NFL and NCAA football coexist in one season and may be mixed in a parlay or teaser. The season can run from a commissioner-selected opening through the Super Bowl.
 
-Pool membership is private. A pool URL admits existing members directly and gives nonmembers a password join flow only while the commissioner has signups open. Members join with zero shares and cannot wager until the commissioner issues shares.
+Pool membership is private. A pool URL admits existing members directly and gives nonmembers a password join flow only while the commissioner has signups open. Share members join with zero shares and cannot wager until the commissioner issues shares. Survivor members do not need funding to enter.
 
 ## Capabilities and Constraints
 
-- The product is exclusively virtual paper trading. It never takes payments, holds money, enables withdrawals, or represents virtual dollar values as redeemable funds.
+- The product never takes payments, holds money, enables withdrawals, or represents virtual dollar values as redeemable funds.
+- Pools have a permanent format and at most one active season. Signed-in users can create Share (default) or NFL Survivor pools and invite members before a season exists. Opening a Survivor season is a separate commissioner action requiring a verified Week 1 schedule before kickoff.
+- `SURVIVOR_V1`: one entry per active member as of the first Week 1 kickoff. Pick one outright winner per week without reusing a team that advanced you. Edit until the selected game locks. Other members, including the commissioner, see picks only at the selected game's recorded kickoff. A loss, tie, or missed pick eliminates; a confirmed post-lock void advances without using the team. The entire week must resolve before a winner; a wipeout or multiple Week 18 survivors share first. Delays and disputes can require an audited commissioner resolution. Members can follow weekly picks and archived standings after elimination or closure.
+
+Share pools retain these capabilities and constraints:
 - Accounts exist independently of pools. Any account may create a pool for free in the first release. A future release may require a paid entitlement to activate a season; billing is not part of this release.
 - Pools persist across separately archived seasons. Membership persists, but each season has independent share orders, balances, wagers, float, price, and results. At most one season is active.
 - The commissioner opens a season. It closes after the Super Bowl is final and all wagers settle, or earlier if every outstanding share is lost.

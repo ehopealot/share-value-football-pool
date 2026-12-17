@@ -1,5 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createAuthBoundary } from "../../src/auth";
 import { DevelopmentMailbox } from "../../src/auth/development-mailbox";
@@ -26,7 +27,7 @@ const bindings = env as unknown as { DB: D1Database; POOL_DO: DurableObjectNames
 const db = bindings.DB;
 let migrated = false;
 const ensureMigrations = async () => {
-  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
 };
 const request = (path: string, body: unknown, headers: Record<string, string> = {}, method = "POST") => new Request(`https://pool.example.test${path}`, { method, headers: { "content-type": "application/json", origin: "https://pool.example.test", ...headers }, body: JSON.stringify(body) });
 const appFor = (user: { id: string; name: string } | null, options: { turnstileSecret?: string; turnstileExpectedHostname?: string; allowInsecureLocalAuth?: boolean; fetcher?: typeof fetch; limiter?: RateLimiter; recentlyAuthenticated?: boolean } = {}) => {
@@ -323,7 +324,7 @@ describe("production entrypoint composition", () => {
     const origin = "http://127.0.0.1";
     const productionEnv = { ...env as unknown as Env, BETTER_AUTH_SECRET: "test-only-auth-secret-that-is-long-enough", RESEND_API_KEY: "not-a-real-resend-key", NFL_SEASON_REPLAY: "1" };
     const stub = bindings.POOL_DO.get(bindings.POOL_DO.idFromName("production-no-replay"));
-    for (const [method, path] of [["GET", "evidence"], ["POST", "time"], ["POST", "feed"], ["GET", "alarms"], ["POST", "alarms"]]) {
+    for (const [method, path] of [["GET", "evidence"], ["POST", "time"], ["POST", "feed"], ["POST", "schedule"], ["GET", "schedule/1"], ["GET", "alarms"], ["POST", "alarms"]]) {
       const url = `${origin}/__local-test/nfl-replay/${path}`;
       expect((await worker.fetch!(new Request(url, { method }) as Parameters<NonNullable<typeof worker.fetch>>[0], productionEnv, {} as ExecutionContext)).status).toBe(404);
     }
@@ -332,6 +333,25 @@ describe("production entrypoint composition", () => {
     const doPost = await stub.fetch(doUrl, { method: "POST", body: "{}" });
     expect(doPost.status).toBe(400);
     expect(await doPost.json()).toEqual({ code: "INVALID_COMMAND" });
+  });
+
+  it("enforces Turnstile for an authenticated production Survivor creation request", async () => {
+    const baseURL = "https://officepool.football";
+    const secret = "test-only-auth-secret-that-is-long-enough";
+    const auth = createAuthBoundary({ db, baseURL, secret, emailSender: new DevelopmentMailbox(), autoVerifyEmail: true });
+    const credentials = { email: `production-gate-${crypto.randomUUID()}@example.test`, password: "fixture-password" };
+    await auth.api.signUpEmail({ body: { name: "Production gate witness", ...credentials } });
+    const login = await auth.api.signInEmail({ body: credentials, asResponse: true });
+    expect(login.status).toBe(200);
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const localTestBindings = { ...env as unknown as Env, BETTER_AUTH_SECRET: secret, RESEND_API_KEY: "not-a-real-resend-key" };
+    const request = new Request(`${baseURL}/api/pools`, {
+      method: "POST", headers: { cookie, origin: baseURL, "content-type": "application/json" },
+      body: JSON.stringify({ slug: "production-survivor", poolType: "survivor", poolName: "Survivor", password: "correct-password", idempotencyKey: "create" })
+    }) as Parameters<NonNullable<typeof worker.fetch>>[0];
+    const response = await worker.fetch!(request, localTestBindings, {} as ExecutionContext);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ code: "TURNSTILE_REJECTED" });
   });
 
   it("drains a delivered outbox message through the queue handler into D1 projections", async () => {

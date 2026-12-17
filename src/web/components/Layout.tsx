@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, useNavigate, useParams } from "react-router";
-import { ApiError, api, invalidateSession, onPoolBoardRead, onPoolViewInvalidated, onSessionInvalidated } from "../api";
+import { ApiError, api, invalidateSession, isSurvivorPoolView, onPoolBoardRead, onPoolViewInvalidated, onSessionInvalidated, type MemberPoolView } from "../api";
 import type { ReadPoolView } from "../../contracts/http";
 
 /** Prevents superseded pool-view reads from restoring stale navigation state. */
@@ -45,8 +45,13 @@ export class PoolNavigationCache {
 const poolNavigationCache = new PoolNavigationCache();
 
 /** Navigation is derived from the server session, never from a route's caller. */
-export function PoolNavigation({ slug, view }: { slug: string; view: ReadPoolView }) {
-  return <><NavLink to={`/p/${slug}/overview`}>{view.pool.name}</NavLink><NavLink to={`/p/${slug}/odds`}>Odds board</NavLink><NavLink to={`/p/${slug}/my-wagers`}>My bets</NavLink><NavLink to={`/p/${slug}/standings`}>Standings</NavLink><NavLink to={`/p/${slug}/activity`}>Activity</NavLink><NavLink to={`/p/${slug}/live`}>Live</NavLink><NavLink to={`/p/${slug}/rules`}>Rules</NavLink><NavLink to={`/p/${slug}/board`}>Message board{view.currentMember.hasUnreadBoard && <><span aria-hidden="true"> </span><span className="nav-new">New</span></>}</NavLink></>;
+export function PoolNavigation({ slug, view }: { slug: string; view: MemberPoolView }) {
+  const survivor = isSurvivorPoolView(view);
+  return <><NavLink to={`/p/${slug}/overview`}>{view.pool.name}</NavLink>
+    {survivor ? <NavLink to={`/p/${slug}/picks`}>Weekly picks</NavLink> : <><NavLink to={`/p/${slug}/odds`}>Odds board</NavLink><NavLink to={`/p/${slug}/my-wagers`}>My bets</NavLink></>}
+    <NavLink to={`/p/${slug}/standings`}>Standings</NavLink>
+    {!survivor && <><NavLink to={`/p/${slug}/activity`}>Activity</NavLink><NavLink to={`/p/${slug}/live`}>Live</NavLink></>}
+    <NavLink to={`/p/${slug}/rules`}>Rules</NavLink><NavLink to={`/p/${slug}/board`}>Message board{view.currentMember.hasUnreadBoard && <><span aria-hidden="true"> </span><span className="nav-new">New</span></>}</NavLink></>;
 }
 
 /** A member-authorized notice is informative, not an interrupting live alert. */
@@ -58,9 +63,14 @@ type LayoutProps = {
   children: React.ReactNode;
 };
 export function Layout({ children }: LayoutProps) {
-  const navigate = useNavigate(); const { slug } = useParams();
+  const { slug } = useParams();
+  return <PoolLayout key={slug} slug={slug}>{children}</PoolLayout>;
+}
+
+function PoolLayout({ children, slug }: LayoutProps & { slug?: string }) {
+  const navigate = useNavigate();
   const [signedIn, setSignedIn] = useState<boolean | undefined>(() => poolNavigationCache.getSignedIn()); const [refresh, setRefresh] = useState(0); const [poolViewRefresh, setPoolViewRefresh] = useState(0);
-  const [view, setView] = useState<ReadPoolView | undefined>(() => slug ? poolNavigationCache.get(slug) : undefined); const viewLoads = useState(() => new PoolViewLoadGeneration())[0]; const sessionLoads = useState(() => new SessionLoadGeneration())[0];
+  const [view, setView] = useState<MemberPoolView | undefined>(() => slug ? poolNavigationCache.get(slug) : undefined); const viewLoads = useState(() => new PoolViewLoadGeneration())[0]; const sessionLoads = useState(() => new SessionLoadGeneration())[0];
   useEffect(() => onSessionInvalidated(() => { poolNavigationCache.clear(); viewLoads.invalidate(); sessionLoads.invalidate(); setSignedIn(false); setView(undefined); setRefresh((version) => version + 1); }), [sessionLoads, viewLoads]);
   useEffect(() => onPoolViewInvalidated(() => { viewLoads.invalidate(); const current = slug ? poolNavigationCache.applyInvalidation(slug, "refresh") : undefined; setView(current); setPoolViewRefresh((version) => version + 1); }), [slug, viewLoads]);
   useEffect(() => onPoolBoardRead(() => { viewLoads.invalidate(); const current = slug ? poolNavigationCache.applyInvalidation(slug, "board-read") : undefined; setView(current); setPoolViewRefresh((version) => version + 1); }), [slug, viewLoads]);
@@ -80,16 +90,21 @@ export function Layout({ children }: LayoutProps) {
     const generation = viewLoads.start();
     const cached = slug ? poolNavigationCache.get(slug) : undefined;
     setView(cached);
-    if (!slug) return;
+    if (!slug || !signedIn) return;
     let active = true;
-    void api.poolView(slug).then((nextView) => { if (active && viewLoads.current(generation)) { poolNavigationCache.store(slug, nextView); setView(nextView); } }).catch((error) => {
+    void api.memberPoolView(slug).then((nextView) => {
+      if (!active || !viewLoads.current(generation)) return;
+      // Preserve the legacy Share board cache; Survivor always loads fresh member navigation.
+      if (!isSurvivorPoolView(nextView)) poolNavigationCache.store(slug, nextView);
+      setView(nextView);
+    }).catch((error) => {
       if (!active || !viewLoads.current(generation) || !(error instanceof ApiError) || (error.status !== 401 && error.status !== 403)) return;
       poolNavigationCache.clearViews();
       if (error.status === 401) { poolNavigationCache.setSession(undefined); setSignedIn(false); }
       setView(undefined);
     });
     return () => { active = false; };
-  }, [slug, refresh, poolViewRefresh, viewLoads]);
+  }, [slug, signedIn, refresh, poolViewRefresh, viewLoads]);
   const logout = async () => { await api.signOut(); setSignedIn(false); invalidateSession(); navigate("/"); };
   return <div className="site-shell">
     <header className="masthead"><p className="site-name">Yourfootballpool.com</p></header>

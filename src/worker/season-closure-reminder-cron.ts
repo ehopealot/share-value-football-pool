@@ -50,8 +50,8 @@ export async function runSeasonClosureReminderCron(dependencies: SeasonClosureRe
   await dependencies.db.prepare("CREATE TABLE IF NOT EXISTS season_closure_reminder_cursor (name TEXT PRIMARY KEY, last_pool_id TEXT)").run();
   const cursor = await dependencies.db.prepare("SELECT last_pool_id FROM season_closure_reminder_cursor WHERE name = 'scheduled'").first<{ last_pool_id: string | null }>();
   const after = cursor?.last_pool_id ?? "";
-  let page = await dependencies.db.prepare("SELECT pool_id FROM pool_registry WHERE status = 'ready' AND pool_id > ? ORDER BY pool_id LIMIT ?").bind(after, PAGE_SIZE).all<{ pool_id: string }>();
-  if (!page.results.length && after) page = await dependencies.db.prepare("SELECT pool_id FROM pool_registry WHERE status = 'ready' ORDER BY pool_id LIMIT ?").bind(PAGE_SIZE).all<{ pool_id: string }>();
+  let page = await dependencies.db.prepare("SELECT pool_id FROM pool_registry WHERE status = 'ready' AND pool_type = 'share' AND pool_id > ? ORDER BY pool_id LIMIT ?").bind(after, PAGE_SIZE).all<{ pool_id: string }>();
+  if (!page.results.length && after) page = await dependencies.db.prepare("SELECT pool_id FROM pool_registry WHERE status = 'ready' AND pool_type = 'share' ORDER BY pool_id LIMIT ?").bind(PAGE_SIZE).all<{ pool_id: string }>();
 
   let attemptedPools = 0;
   let sent = 0;

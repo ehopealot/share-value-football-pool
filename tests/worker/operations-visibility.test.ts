@@ -2,6 +2,7 @@ import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import migration1 from "../../src/db/migrations/0001_initial.sql?raw";
 import migration2 from "../../src/db/migrations/0002_odds_poll_generation.sql?raw";
 import migration3 from "../../src/db/migrations/0003_operations.sql?raw";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { recordJobStatus } from "../../src/worker/job-status";
 import { createWorkerApp } from "../../src/worker/app";
@@ -16,7 +17,8 @@ const origin = "https://pool.example.test";
 beforeAll(async () => applyD1Migrations(bindings.DB, [
   { name: "0001_initial.sql", queries: split(migration1) },
   { name: "0002_odds_poll_generation.sql", queries: split(migration2) },
-  { name: "0003_operations.sql", queries: split(migration3) }
+  { name: "0003_operations.sql", queries: split(migration3) },
+  poolFormatMigration
 ]));
 beforeEach(async () => bindings.DB.exec("PRAGMA ignore_check_constraints=OFF; DELETE FROM ops_job_status; DELETE FROM pool_registry;"));
 

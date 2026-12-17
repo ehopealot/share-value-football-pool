@@ -43,3 +43,13 @@ export const weeks = matchups.map((row, index) => {
 });
 
 export type Week = typeof weeks[number];
+
+// Reviewed rollover fixture: preserve NFL weekdays; there is no 2027 feed or answer key.
+export const replaySeasonYear = 2026;
+export const rolloverSeasonYear = 2027;
+const nextYear = (at: string) => new Date(Date.parse(at) + 364 * 86_400_000).toISOString();
+export const rolloverWeeks: Week[] = weeks.map(week => ({
+  number: week.number,
+  publishAt: nextYear(week.publishAt),
+  games: week.games.map(game => ({ ...game, id: game.id.replace("2026", "2027"), kickoff: nextYear(game.kickoff) })),
+}));

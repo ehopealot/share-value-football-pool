@@ -33,9 +33,9 @@ describe("web entry and workflow helpers", () => {
   });
   it("retries the session-first Home load and returns recovered memberships", async () => {
     const session = vi.spyOn(api, "session").mockResolvedValue({ user: { id: "u1", name: "Member", email: "member@example.test" } });
-    const memberships = vi.spyOn(api, "memberships").mockRejectedValueOnce(new Error("temporary")).mockResolvedValueOnce({ memberships: [{ poolId: "p1", slug: "recovered", poolName: "Recovered Pool", role: "member", status: "active", projectionVersion: "1" }] });
+    const memberships = vi.spyOn(api, "memberships").mockRejectedValueOnce(new Error("temporary")).mockResolvedValueOnce({ memberships: [{ poolId: "p1", slug: "recovered", poolName: "Recovered Pool", poolType: "survivor", role: "member", status: "active", projectionVersion: "1" }] });
     await expect(loadHome()).resolves.toMatchObject({ error: "We could not load your pool list. Try again from Home." });
-    await expect(loadHome()).resolves.toMatchObject({ error: "", memberships: [expect.objectContaining({ poolName: "Recovered Pool" })] });
+    await expect(loadHome()).resolves.toMatchObject({ error: "", memberships: [expect.objectContaining({ poolName: "Recovered Pool", poolType: "survivor" })] });
     expect(session).toHaveBeenCalledTimes(2);
     expect(memberships).toHaveBeenCalledTimes(2);
     session.mockRestore(); memberships.mockRestore();

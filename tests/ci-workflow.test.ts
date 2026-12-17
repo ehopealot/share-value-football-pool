@@ -73,6 +73,7 @@ describe("GitHub Actions CI and production deployment", () => {
 
     expect(replay).toMatch(/^    name: NFL season replay$/m);
     expect(replay).not.toMatch(/^    if:|continue-on-error:/m);
+    expect(replay).toMatch(/^    timeout-minutes: 45$/m);
     expect(replay).toMatch(/^    permissions:\n      contents: read$/m);
     expect(replay).toMatch(/persist-credentials:\s*false/);
     expect(replay).not.toMatch(credentialReference);
@@ -84,7 +85,9 @@ describe("GitHub Actions CI and production deployment", () => {
     expect(replay).toMatch(/- name: Verify required replay cases\n        if: \$\{\{ !cancelled\(\) \}\}\n        run: node --import tsx scripts\/verify-nfl-season-replay\.ts test-results\/nfl-season-report\.json test-results\/nfl-fixtures\.json/);
     expect(replay).toMatch(/- name: Upload NFL season replay evidence\n        if: \$\{\{ !cancelled\(\) \}\}\n        uses: actions\/upload-artifact@[0-9a-f]{40}/);
     expect(replay).toMatch(/path: \|\n            test-results\/nfl-season-report\.json\n            test-results\/nfl-season\//);
-    expect(readFileSync(resolve(root, "e2e/nfl-season.spec.ts"), "utf8")).toContain('trace: "retain-on-failure"');
+    const replaySpec = readFileSync(resolve(root, "e2e/nfl-season.spec.ts"), "utf8");
+    expect(replaySpec).toContain('trace: "retain-on-failure"');
+    expect(replaySpec).toContain('testInfo.outputPath(`nfl-survivor-run-${i + 1}-weeks.json`)');
   });
 
   it("removes the unrelated Chrome apt source before installing Playwright dependencies", () => {

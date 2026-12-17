@@ -25,11 +25,11 @@ function atsAnswers(week: Week, allGames: boolean) {
 }
 
 const winningTeams = "TEN LAR LAC CAR DAL TB DEN CLE SF JAX HOU DET PIT LV CIN CHI MIA IND".split(" ");
-type Checkpoint = "final" | "beforeLastFinal" | "wipeoutSharedWin";
-function survivorAnswers(week: Week, checkpoint: Checkpoint = "final") {
+export type SurvivorCheckpoint = "final" | "beforeLastFinal" | "wipeoutSharedWin" | "weekOneTie";
+function survivorAnswers(week: Week, checkpoint: SurvivorCheckpoint = "final") {
   const pending = checkpoint === "beforeLastFinal";
-  // A fixture for the proposed shared-win rule, not confirmation of product policy.
   const wipeout = checkpoint === "wipeoutSharedWin";
+  const deeResult = checkpoint === "weekOneTie" ? "tie" : "loss";
   const n = week.number;
   const last = n === 18;
   const used = winningTeams.slice(0, n);
@@ -37,12 +37,12 @@ function survivorAnswers(week: Week, checkpoint: Checkpoint = "final") {
     { member: "Ada", gameId: week.games[0].id, team: used[n - 1], grade: pending ? "pending" : wipeout ? "loss" : "win" },
     { member: "Ben", gameId: week.games[last ? 1 : 0].id, team: last ? "ATL" : used[n - 1], grade: last ? "loss" : "win" },
   ];
-  if (n === 1) picks.push({ member: "Dee", gameId: week.games[1].id, team: "TB", grade: "loss" });
+  if (n === 1) picks.push({ member: "Dee", gameId: week.games[1].id, team: "TB", grade: deeResult });
   return { picks, standings: [
-    { member: "Ada", used, status: pending ? "pending" : last ? "winner" : "alive", eliminatedWeek: wipeout ? 18 : null, reason: wipeout ? "loss" : null },
+    { member: "Ada", used: pending ? used.slice(0, -1) : used, status: pending ? "pending" : last ? "winner" : "alive", eliminatedWeek: wipeout ? 18 : null, reason: wipeout ? "loss" : null },
     { member: "Ben", used: last ? [...used.slice(0, -1), "ATL"] : [...used], status: wipeout ? "winner" : last ? "eliminated" : "alive", eliminatedWeek: last ? 18 : null, reason: last ? "loss" : null },
     { member: "Cam", used: [], status: "eliminated", eliminatedWeek: 1, reason: "miss" },
-    { member: "Dee", used: ["TB"], status: "eliminated", eliminatedWeek: 1, reason: "loss" },
+    { member: "Dee", used: ["TB"], status: "eliminated", eliminatedWeek: 1, reason: deeResult },
   ] };
 }
 
@@ -61,9 +61,9 @@ export function expectedWeek(format: Format, number: number) {
 // The driver projects actual application reads into these rows. Never collapse
 // duplicates into a map before comparing: two picks for one game must fail.
 type Row = { member: string; gameId?: string };
-export function checkWeek(format: Format, number: number, actual: { picks: Row[]; standings: Row[] }, checkpoint: Checkpoint = "final") {
-  if (checkpoint !== "final" && (format !== "survivor" || number !== 18)) throw new Error("Invalid checkpoint");
-  const expected = checkpoint === "final" ? expectedWeek(format, number) : survivorAnswers(weeks[17], checkpoint);
+export function checkWeek(format: Format, number: number, actual: { picks: Row[]; standings: Row[] }, checkpoint: SurvivorCheckpoint = "final") {
+  if (checkpoint !== "final" && (format !== "survivor" || number !== (checkpoint === "weekOneTie" ? 1 : 18))) throw new Error("Invalid checkpoint");
+  const expected = checkpoint === "final" ? expectedWeek(format, number) : survivorAnswers(weeks[number - 1], checkpoint);
   for (const section of ["picks", "standings"] as const) {
     const label = `${format} week ${number} ${checkpoint} ${section}`;
     const key = (row: Row) => row.gameId ? `${row.member} ${row.gameId}` : row.member;

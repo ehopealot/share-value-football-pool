@@ -1,3 +1,5 @@
+import { ReadSurvivorSeason, ReadSurvivorWeek, saveSurvivorPickRequest, survivorResolutionRequest, SurvivorAuditExport, SurvivorPickSaved, SurvivorResolutionApplied } from "../contracts/survivor";
+import { nflWeekNumber } from "../odds/nfl-schedule";
 import { systemClock, type Clock } from "../platform/clock";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
@@ -5,7 +7,7 @@ import { normalizeSlug, PoolRegistry } from "../services/pool-registry";
 import { DurablePoolCommandClient } from "../services/pool-command-client";
 import { freeSeasonEntitlement, type SeasonEntitlementService } from "../services/season-entitlement";
 import { PoolCommandError, PoolCommandRouter } from "./do-router";
-import { auditExportResponse, createPoolRequest, createSeasonRequest, decimalString, executeShareOrderRequest, joinPoolRequest, memberStatusRequest, messageBoardMutationRequest, messageBoardPostRequest, messageBoardReadRequest, MessageBoardMutationResponse, MessageBoardPostResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, parlayWagerPlacementRequest, parlayWagerQuoteRequest, parlayWagerQuoteSnapshot, ReadActivity, ReadMessageBoardResponse, ReadMyWagers, ReadPoolView, ReadSeasonHistory, ReadStandings, regradeWagerRequest, reverseShareOrderRequest, seasonAnnotationRequest, seasonCommandRequest, shareOrderQuoteRequest, straightWagerPlacementRequest, straightWagerQuoteRequest, straightWagerQuoteSnapshot, teaserWagerPlacementRequest, teaserWagerQuoteRequest, teaserWagerQuoteSnapshot, transferCommissionerRequest, updateMemberNicknameRequest, updatePoolSettingsRequest, voidWagerRequest } from "../contracts/http";
+import { abandonSurvivorDraftRequest, auditExportResponse, createPoolRequest, createSeasonRequest, decimalString, executeShareOrderRequest, joinPoolRequest, memberStatusRequest, messageBoardMutationRequest, messageBoardPostRequest, messageBoardReadRequest, MessageBoardMutationResponse, MessageBoardPostResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, parlayWagerPlacementRequest, parlayWagerQuoteRequest, parlayWagerQuoteSnapshot, ReadActivity, ReadMessageBoardResponse, ReadMyWagers, ReadPoolView, ReadSurvivorPoolView, ReadSeasonHistory, ReadStandings, regradeWagerRequest, reverseShareOrderRequest, seasonAnnotationRequest, seasonCommandRequest, shareOrderQuoteRequest, straightWagerPlacementRequest, straightWagerQuoteRequest, straightWagerQuoteSnapshot, teaserWagerPlacementRequest, teaserWagerQuoteRequest, teaserWagerQuoteSnapshot, transferCommissionerRequest, updateMemberNicknameRequest, updatePoolSettingsRequest, voidWagerRequest } from "../contracts/http";
 import { LineChangedError, QuoteLineChangedError, canonicalizeWagerQuote, decodeStoredOffer, quoteRequestMatchesCanonical, revalidateLiveWagerOffers } from "./offer-quotes";
 import { RateLimiter } from "../security/rate-limit";
 import { verifyTurnstile } from "../security/turnstile";
@@ -15,6 +17,7 @@ import { MICROS_PER_UNIT } from "../domain/fixed-point";
 import type { PoolJoinNotifier, PoolNotifier } from "../auth/email-sender";
 import { lookupEspnMatchup, lookupEspnBoxScore, type EspnMatchupCache } from "../services/espn-matchup";
 import { inWeek, weekStartOf } from "../domain/betting-week";
+import type { PoolType } from "../contracts/commands";
 import { scheduleOperationalAlert, type OperationalAlert, type OperationalAlerts } from "../services/operational-alerts";
 
 export type AuthenticatedUser = { id: string; name: string };
@@ -55,7 +58,7 @@ const csrf = (c: Context) => {
 };
 const quoteRequestFingerprint = (ticket: Record<string, unknown>) => JSON.stringify(ticket);
 // Expected business/authorization rejections are not incidents. Unknown technical errors are.
-const expectedWagerRejections = new Set(["BETTING_CLOSED", "FORBIDDEN", "SUSPENDED", "IDEMPOTENCY_CONFLICT", "INVALID_COMMAND", "INVALID_PLACEMENT_REPLAY_PROBE", "INVALID_QUOTE", "QUOTE_NOT_FOUND", "LINE_CHANGED", "ORDER_QUOTE_STALE", "MARKET_LOCKED", "MARKET_STALE", "MARKET_UNAVAILABLE", "NON_CANONICAL_QUOTE", "INSUFFICIENT_SHARES", "SIDE_BET_LIMIT", "WHOLE_SHARE_RISK_REQUIRED", "SEASON_CLOSED", "SEASON_NOT_ACTIVE", "SEASON_NOT_FOUND", "SHARE_ACCOUNT_NOT_FOUND", "POOL_NOT_AVAILABLE", "POOL_NOT_INITIALIZED", "INVALID_OFFER_SNAPSHOT", "INVALID_PARLAY_TERMS", "INVALID_TEASER_TERMS", "INVALID_WAGER_LEG"]);
+const expectedWagerRejections = new Set(["BETTING_CLOSED", "FORBIDDEN", "SUSPENDED", "IDEMPOTENCY_CONFLICT", "INVALID_COMMAND", "WRONG_POOL_FORMAT", "INVALID_PLACEMENT_REPLAY_PROBE", "INVALID_QUOTE", "QUOTE_NOT_FOUND", "LINE_CHANGED", "ORDER_QUOTE_STALE", "MARKET_LOCKED", "MARKET_STALE", "MARKET_UNAVAILABLE", "NON_CANONICAL_QUOTE", "INSUFFICIENT_SHARES", "SIDE_BET_LIMIT", "WHOLE_SHARE_RISK_REQUIRED", "SEASON_CLOSED", "SEASON_NOT_ACTIVE", "SEASON_NOT_FOUND", "SHARE_ACCOUNT_NOT_FOUND", "POOL_NOT_AVAILABLE", "POOL_NOT_INITIALIZED", "INVALID_OFFER_SNAPSHOT", "INVALID_PARLAY_TERMS", "INVALID_TEASER_TERMS", "INVALID_WAGER_LEG"]);
 const recipientChunkSize = 100;
 const announcementSendIntervalMs = 250;
 const pause = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
@@ -104,10 +107,20 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     }
   };
 
+  // Common notifications use only authority-checked directory fields, not D1 membership projections.
+  const notificationDirectory = async (slug: string, actorId: string) => {
+    const identity = { commandId: crypto.randomUUID(), actorId };
+    try { return ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", ...identity })); }
+    catch (error) {
+      if (!(error instanceof PoolCommandError) || error.message !== "WRONG_POOL_FORMAT") throw error;
+      return ReadSurvivorPoolView.parse(await router.send(slug, { type: "ReadSurvivorPoolView", ...identity }));
+    }
+  };
+
   /** Best-effort only: a committed announcement never waits for, retries, or exposes mail delivery. */
   const dispatchCommissionerAnnouncement = async (input: { slug: string; actor: AuthenticatedUser; postId: string; text: string; boardUrl: string }) => {
     if (!poolNotifier) return;
-    const view = ReadPoolView.parse(await router.send(input.slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: input.actor.id }));
+    const view = await notificationDirectory(input.slug, input.actor.id);
     const recipientIds = view.members.filter((member) => member.status === "active" && member.memberId !== view.pool.commissionerId && member.memberId !== input.actor.id).map((member) => member.memberId);
     const authorName = view.members.find((member) => member.memberId === input.actor.id)?.displayName ?? input.actor.name;
     let firstRecipient = true;
@@ -127,7 +140,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
   const dispatchMessageBoardReply = async (input: { slug: string; actor: AuthenticatedUser; replyId: string; postAuthorId: string; text: string; boardUrl: string }) => {
     const notify = poolNotifier?.notifyMessageBoardReply;
     if (!notify) return;
-    const view = ReadPoolView.parse(await router.send(input.slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: input.actor.id }));
+    const view = await notificationDirectory(input.slug, input.actor.id);
     const originalAuthor = view.members.find((member) => member.memberId === input.postAuthorId);
     if (!originalAuthor || originalAuthor.status !== "active") return;
     const recipient = await dependencies.db.prepare("SELECT email FROM user WHERE id = ?").bind(input.postAuthorId).first<{ email: string }>();
@@ -150,10 +163,11 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
   app.get("/api/pools", async (c) => {
     const user = await dependencies.currentUser(c.req.raw);
     if (!user) return jsonError(c, "UNAUTHENTICATED", 401);
-    const result = await dependencies.db.prepare("SELECT m.pool_id AS poolId, r.normalized_slug AS slug, m.pool_name AS poolName, m.role, m.status, m.projection_version AS projectionVersion FROM membership_projection m JOIN pool_registry r ON r.pool_id = m.pool_id WHERE m.user_id = ? AND m.status = 'active' ORDER BY m.pool_name COLLATE NOCASE").bind(user.id).all<{ poolId: string; slug: string; poolName: string; role: string; status: string; projectionVersion: string }>();
+    const result = await dependencies.db.prepare("SELECT m.pool_id AS poolId, r.normalized_slug AS slug, m.pool_name AS poolName, m.role, m.status, m.projection_version AS projectionVersion, m.pool_type AS poolType FROM membership_projection m JOIN pool_registry r ON r.pool_id = m.pool_id WHERE m.user_id = ? AND m.status = 'active' ORDER BY m.pool_name COLLATE NOCASE").bind(user.id).all<{ poolId: string; slug: string; poolName: string; role: string; status: string; projectionVersion: string; poolType: PoolType }>();
     return c.json({ memberships: result.results });
   });
   app.get("/api/p/:slug/gate", async (c) => {
+    c.header("Cache-Control", "private, no-store");
     const user = await dependencies.currentUser(c.req.raw);
     if (!user) return jsonError(c, "UNAUTHENTICATED", 401);
     try { return c.json(await router.send(c.req.param("slug"), { type: "ReadPoolGate", commandId: crypto.randomUUID(), actorId: user.id })); }
@@ -193,6 +207,36 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     return c.json(schema.parse(result));
   });
   app.get("/api/p/:slug/view", read("ReadPoolView"));
+  app.use("/api/p/:slug/survivor/*", async (c, next) => {
+    c.header("Cache-Control", "private, no-store");
+    await next();
+  });
+  app.get("/api/p/:slug/survivor/view", (c) => memberRead(c, async (user) => c.json(ReadSurvivorPoolView.parse(await router.send(c.req.param("slug"), { type: "ReadSurvivorPoolView", commandId: crypto.randomUUID(), actorId: user.id })))));
+  const survivorSeasonPath = "/api/p/:slug/survivor/seasons/:seasonId";
+  const getWeek = (value: string) => /^(?:[1-9]|1[0-8])$/.test(value) ? nflWeekNumber.safeParse(Number(value)) : nflWeekNumber.safeParse(undefined);
+  app.get(survivorSeasonPath, (c) => memberRead(c, async (user) => c.json(ReadSurvivorSeason.parse(await router.send(c.req.param("slug"), {
+    type: "ReadSurvivorSeason", commandId: crypto.randomUUID(), actorId: user.id, seasonId: c.req.param("seasonId")
+  })))));
+  app.get(`${survivorSeasonPath}/weeks/:week`, (c) => memberRead(c, async (user) => {
+    const week = getWeek(c.req.param("week"));
+    if (!week.success) return jsonError(c, "INVALID_REQUEST");
+    return c.json(ReadSurvivorWeek.parse(await router.send(c.req.param("slug"), { type: "ReadSurvivorWeek", commandId: crypto.randomUUID(), actorId: user.id, seasonId: c.req.param("seasonId"), week: week.data })));
+  }));
+  app.get(`${survivorSeasonPath}/export`, (c) => memberRead(c, async (user) => c.json(SurvivorAuditExport.parse(await router.send(c.req.param("slug"), {
+    type: "ReadSurvivorExport", commandId: crypto.randomUUID(), actorId: user.id, seasonId: c.req.param("seasonId")
+  })))));
+  app.post(`${survivorSeasonPath}/weeks/:week/pick`, (c) => mutation(c, async (user) => {
+    const week = getWeek(c.req.param("week"));
+    const input = saveSurvivorPickRequest.safeParse(await c.req.json().catch(() => null));
+    if (!week.success || !input.success) return jsonError(c, "INVALID_REQUEST");
+    const { idempotencyKey, ...terms } = input.data;
+    return c.json(SurvivorPickSaved.parse(await router.send(c.req.param("slug"), { type: "SaveSurvivorPick", commandId: idempotencyKey, actorId: user.id, seasonId: c.req.param("seasonId"), week: week.data, ...terms })));
+  }));
+  app.post(`${survivorSeasonPath}/resolutions`, (c) => mutation(c, async (user) => {
+    const input = survivorResolutionRequest.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return jsonError(c, "INVALID_REQUEST");
+    return c.json(SurvivorResolutionApplied.parse(await router.send(c.req.param("slug"), { type: "ResolveSurvivorHold", commandId: input.data.idempotencyKey, actorId: user.id, seasonId: c.req.param("seasonId"), resolution: input.data.resolution })));
+  }));
   app.get("/api/p/:slug/standings", read("ReadStandings"));
   app.get("/api/p/:slug/activity", read("ReadActivity"));
   app.get("/api/p/:slug/scores", (c) => memberRead(c, async (user) => {
@@ -426,8 +470,9 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     if (!(await verifyTurnstile({ secret: dependencies.turnstileSecret, token: parsed.data.turnstileToken, action: "submit", remoteIp: clientIp(c), hostname: dependencies.turnstileExpectedHostname ?? new URL(c.req.url).hostname, fetcher: dependencies.fetcher, allowInsecureLocalAuth: dependencies.allowInsecureLocalAuth }))) return jsonError(c, "TURNSTILE_REJECTED", 403);
     if (!limiter.allow(`create:${user.id}:${clientIp(c)}`)) return jsonError(c, "RATE_LIMITED", 429);
     if (!(await (dependencies.entitlement ?? freeSeasonEntitlement).mayCreatePool(user.id)).allowed) return jsonError(c, "POOL_CREATION_NOT_ENTITLED", 403);
-    const record = await registry.create({ slug: parsed.data.slug, creatorId: user.id, creatorName: parsed.data.creatorName ?? user.name, poolName: parsed.data.poolName, password: parsed.data.password, idempotencyKey: parsed.data.idempotencyKey });
-    return c.json(record, record.status === "failed" ? 503 : 201);
+    const record = await registry.create({ slug: parsed.data.slug, creatorId: user.id, creatorName: parsed.data.creatorName ?? user.name, poolName: parsed.data.poolName, password: parsed.data.password, poolType: parsed.data.poolType, idempotencyKey: parsed.data.idempotencyKey });
+    if (record.status === "initializing") return jsonError(c, "POOL_INITIALIZING", 503);
+    return c.json(record, record.status === "ready" ? 201 : 503);
   }));
 
   app.post("/api/p/:slug/join", (c) => mutation(c, async (user) => {
@@ -439,7 +484,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     const slug = c.req.param("slug");
     const result = await router.send(slug, { type: "JoinPool", commandId: parsed.data.idempotencyKey, actorId: user.id, displayName: parsed.data.displayName ?? user.name, password: parsed.data.password });
     if (result.joined === true && result.replayed !== true && poolNotifier) {
-      const view = ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
+      const view = await notificationDirectory(slug, user.id);
       const commissioner = await dependencies.db.prepare("SELECT email FROM user WHERE id = ?").bind(view.pool.commissionerId).first<{ email: string }>();
       if (commissioner?.email) { try { await poolNotifier.notifyPoolJoin({ to: commissioner.email, poolName: view.pool.name, memberName: parsed.data.displayName ?? user.name }); } catch { logNotificationFailure("pool_join"); } }
     }
@@ -493,7 +538,7 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
     const slug = c.req.param("slug");
     const result = await router.send(slug, { type: "TransferCommissioner", commandId: parsed.data.idempotencyKey, actorId: user.id, memberId: parsed.data.memberId, reason: parsed.data.reason });
     if (result.transferred === true && result.replayed !== true && poolNotifier) {
-      const view = ReadPoolView.parse(await router.send(slug, { type: "ReadPoolView", commandId: crypto.randomUUID(), actorId: user.id }));
+      const view = await notificationDirectory(slug, user.id);
       const newCommissioner = view.members.find((member) => member.memberId === parsed.data.memberId);
       const formerCommissioner = view.members.find((member) => member.memberId === user.id);
       const [newRecipient, formerRecipient] = await Promise.all([
@@ -530,12 +575,17 @@ export function installPoolRoutes(app: Hono, dependencies: RouteDependencies): v
   app.post("/api/p/:slug/admin/seasons", (c) => mutation(c, async (user) => {
     const parsed = createSeasonRequest.safeParse(await c.req.json());
     if (!parsed.success) return jsonError(c, "INVALID_REQUEST");
-    return c.json(await router.send(c.req.param("slug"), { type: "CreateSeason", commandId: parsed.data.idempotencyKey, actorId: user.id, seasonId: parsed.data.seasonId, label: parsed.data.label, ...(parsed.data.defaultOrder === undefined ? {} : { defaultOrder: parsed.data.defaultOrder }) }));
+    return c.json(await router.send(c.req.param("slug"), { type: "CreateSeason", commandId: parsed.data.idempotencyKey, actorId: user.id, seasonId: parsed.data.seasonId, label: parsed.data.label, ...(parsed.data.defaultOrder === undefined ? {} : { defaultOrder: parsed.data.defaultOrder }), ...(parsed.data.nflSeasonYear === undefined ? {} : { nflSeasonYear: parsed.data.nflSeasonYear }) }));
   }));
   app.post("/api/p/:slug/admin/seasons/:seasonId/open", (c) => mutation(c, async (user) => {
     const parsed = seasonCommandRequest.safeParse(await c.req.json());
     if (!parsed.success) return jsonError(c, "INVALID_REQUEST");
     return c.json(await router.send(c.req.param("slug"), { type: "OpenSeason", commandId: parsed.data.idempotencyKey, actorId: user.id, seasonId: c.req.param("seasonId") }));
+  }));
+  app.post("/api/p/:slug/admin/seasons/:seasonId/abandon", (c) => mutation(c, async (user) => {
+    const parsed = abandonSurvivorDraftRequest.safeParse(await c.req.json());
+    if (!parsed.success) return jsonError(c, "INVALID_REQUEST");
+    return c.json(await router.send(c.req.param("slug"), { type: "AbandonSurvivorDraft", commandId: parsed.data.idempotencyKey, actorId: user.id, seasonId: c.req.param("seasonId"), reason: parsed.data.reason }));
   }));
   app.post("/api/p/:slug/admin/seasons/:seasonId/super-bowl/confirm", (c) => mutation(c, async (user) => {
     const parsed = seasonCommandRequest.extend({ eventId: z.string().min(1) }).safeParse(await c.req.json());
