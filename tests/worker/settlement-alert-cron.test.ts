@@ -1,12 +1,13 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
 import { runSettlementAlertCron } from "../../src/worker/settlement-alert-cron";
 
 const db = (env as unknown as { DB: D1Database }).DB;
 let migrated = false;
 beforeEach(async () => {
-  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(db, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
   await db.exec("DROP TABLE IF EXISTS settlement_alert_cursor; DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; INSERT OR IGNORE INTO user (id,name,email,emailVerified,createdAt,updatedAt) VALUES ('owner','Owner','owner@example.test',1,0,0);");
 });
 async function ready(id: string) {
@@ -14,6 +15,7 @@ async function ready(id: string) {
 }
 describe("periodic overdue-settlement alerts", () => {
   it("uses a bounded fair cursor, isolates failures, and alerts only overdue pools", async () => {
+    await db.exec("INSERT INTO pool_registry (pool_id,normalized_slug,do_name,creator_id,status,command_id,created_at,pool_type) VALUES ('a-survivor','a-survivor','a-survivor','owner','ready','create-survivor','2030-01-01T00:00:00Z','survivor')");
     for (let i = 0; i < 51; i++) await ready(`p-${String(i).padStart(2, "0")}`);
     const calls: string[] = [];
     const pools = { idFromName: (id: string) => id, get: (id: string) => ({ fetch: async (url: string, init: RequestInit) => {
@@ -32,6 +34,7 @@ describe("periodic overdue-settlement alerts", () => {
     expect(calls.at(-1)).toBe("p-50");
     await runSettlementAlertCron(dependencies);
     expect(calls[51]).toBe("p-00");
+    expect(calls).not.toContain("a-survivor");
   });
 
   it("allows 15 seconds per inspection and preserves the between-pool scan budget", async () => {

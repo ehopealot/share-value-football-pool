@@ -10,7 +10,19 @@ npx tsx scripts/fetch-nfl-schedule.ts 2026 /tmp/nfl-2026-draft.json
 
 Use the season's starting year. This operator command reads the 18 public [NFL.com weekly pages](https://www.nfl.com/schedules/2026/by-week/week-1) for official game IDs, designated teams and UTC kickoffs. It independently matches every week and ordered matchup against the [nflverse schedule](https://github.com/nflverse/nflverse-data/releases/tag/schedules) ([game ID format](https://nflreadr.nflverse.com/articles/dictionary_schedules.html)). It does not infer weeks from dates, odds or scores. The NFL's TBD times remain `null`, even when the other source supplies placeholders. The command stops on a changed page format, conflicting games, unknown statuses or incomplete season. No live app request depends on either website.
 
-The [2026 snapshot](nfl-2026-draft.json) is an example captured December 16, 2026: 272 matching games, 20 unannounced kickoffs (four in Week 17 and all of Week 18). It is **not** a production seed. Initial publication must precede the season opener. The command creates a new unsigned draft, never writes to D1, and cannot approve its own output. To refresh, compare against the prior calendar by official game ID; retain verified provider links and any reviewed status changes, and use the next revision. Never replace an existing revision with a fresh draft.
+The [2026 snapshot](nfl-2026-draft.json) is an example captured December 16, 2026: 272 matching games, 20 unannounced kickoffs (four in Week 17 and all of Week 18). It is **not** a production seed. Initial publication must precede the season opener. The command creates a new unsigned draft, never writes to D1, and cannot approve its own output. Use the full-season fetch only while every game is `SCHEDULED`. Never replace an existing revision with a fresh initial draft.
+
+## Fill newly announced kickoffs during the season
+
+Start with the **last published, reviewed manifest** (not the unsigned example). For example, to check Week 18:
+
+```sh
+npx tsx scripts/fetch-nfl-schedule.ts --refresh-week 18 reviewed.json /tmp/week-18-draft.json
+```
+
+This reads only the requested NFL.com week, so earlier finals or postponements cannot block it. It checks every official ID and home/away pairing against the previously verified slate. It fills only missing times on scheduled games, preserves existing kickoffs, statuses and provider links, and writes an unsigned full draft for the next revision. No new times means no output file. Review the diff, independently confirm the times, and follow the publication steps below. Start subsequent updates from the latest accepted revision.
+
+If the selected week itself includes a non-`SCHEDULED` game, the fetch stops. For a mixed-status week or a flex of an already announced time, copy the last published manifest, increment the revision, clear prior approval and amend only the affected fields by official game ID using the NFL announcement. Preserve all other rows and provider links. Resolve any identity or matchup discrepancy before proceeding. Record the new evidence and obtain fresh review as below.
 
 ## Prepare and review the evidence
 

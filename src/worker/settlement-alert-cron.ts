@@ -8,8 +8,8 @@ export async function runSettlementAlertCron({ db, pools, opsServiceToken, alert
   const startedAt = Date.now();
   await db.prepare("CREATE TABLE IF NOT EXISTS settlement_alert_cursor (name TEXT PRIMARY KEY,last_pool_id TEXT)").run();
   const cursor = await db.prepare("SELECT last_pool_id FROM settlement_alert_cursor WHERE name='scheduled'").first<{ last_pool_id: string }>();
-  let page = await db.prepare("SELECT pool_id FROM pool_registry WHERE status='ready' AND pool_id > ? ORDER BY pool_id LIMIT 50").bind(cursor?.last_pool_id ?? "").all<{ pool_id: string }>();
-  if (!page.results.length && cursor?.last_pool_id) page = await db.prepare("SELECT pool_id FROM pool_registry WHERE status='ready' ORDER BY pool_id LIMIT 50").all<{ pool_id: string }>();
+  let page = await db.prepare("SELECT pool_id FROM pool_registry WHERE status='ready' AND pool_type='share' AND pool_id > ? ORDER BY pool_id LIMIT 50").bind(cursor?.last_pool_id ?? "").all<{ pool_id: string }>();
+  if (!page.results.length && cursor?.last_pool_id) page = await db.prepare("SELECT pool_id FROM pool_registry WHERE status='ready' AND pool_type='share' ORDER BY pool_id LIMIT 50").all<{ pool_id: string }>();
   let inspected = 0; let last: string | undefined;
   for (const { pool_id: poolId } of page.results) {
     if (inspected && Date.now() - startedAt >= 20_000) break;

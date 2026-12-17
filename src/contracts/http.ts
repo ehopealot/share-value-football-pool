@@ -18,7 +18,6 @@ export const createPoolRequest = z.object({
   idempotencyKey,
   turnstileToken
 });
-export const PoolCreationOptions = z.object({ poolTypes: z.array(poolType) }).strict();
 
 export const joinPoolRequest = z.object({ displayName: z.string().trim().min(1).max(100).optional(), password, idempotencyKey, turnstileToken });
 export const updateMemberNicknameRequest = z.object({ displayName: z.string().trim().min(1).max(100), idempotencyKey });

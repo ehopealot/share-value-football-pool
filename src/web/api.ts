@@ -1,5 +1,4 @@
 import type { PoolType } from "../contracts/commands";
-import { PoolCreationOptions } from "../contracts/http";
 import { ReadSurvivorSeason, ReadSurvivorWeek, SurvivorPickSaved, SurvivorResolutionApplied, type saveSurvivorPickRequest, type survivorResolutionRequest } from "../contracts/survivor";
 import { auditExportResponse, OddsBoardResponse, EspnMatchupResponse, EspnBoxScoreResponse, PoolExposureResponse, ReadPoolView, ReadSurvivorPoolView, ReadStandings, ReadActivity, ReadMyWagers, ReadSeasonHistory, ReadMessageBoardResponse, MessageBoardMutationResponse, MessageBoardPostResponse, shareOrderQuoteSnapshot, straightWagerQuoteSnapshot, teaserWagerQuoteSnapshot, parlayWagerQuoteSnapshot, straightWagerPlacementRequest, teaserWagerPlacementRequest, parlayWagerPlacementRequest, straightWagerQuoteRequest, teaserWagerQuoteRequest, parlayWagerQuoteRequest, shareOrderQuoteRequest, executeShareOrderRequest, type AuditExportResponse, type OddsBoardResponse as OddsBoardResponseType, type EspnMatchupResponse as EspnMatchupResponseType, type EspnBoxScoreResponse as EspnBoxScoreResponseType, type PoolExposureResponse as PoolExposureResponseType, type ReadPoolView as ReadPoolViewType, type ReadStandings as ReadStandingsType, type ReadActivity as ReadActivityType, type ReadMyWagers as ReadMyWagersType, type ReadSeasonHistory as ReadSeasonHistoryType } from "../contracts/http";
 import { z } from "zod";
@@ -302,7 +301,6 @@ const scoreRows = z.array(z.object({ eventId: z.string(), home: z.string().regex
 export const api = {
   scores: async (slug: string) => new Map(scoreRows.parse(await boundedJson<unknown>(`/api/p/${encodeURIComponent(slug)}/scores`)).map(row => [row.eventId, { home: Number(row.home), away: Number(row.away) }])),
   session: async (): Promise<Session> => (await json<Session | null>("/api/auth/get-session", { method: "GET", headers: {} })) ?? {},
-  poolCreationOptions: async () => PoolCreationOptions.parse(await boundedJson<unknown>("/api/pools/creation-options")),
   memberships: () => json<{ memberships: Membership[] }>("/api/pools", { method: "GET", headers: {} }),
   opsSummary: () => json<OpsSummary>("/ops/api/summary", { method: "GET", headers: {} }),
   inspectPool: (poolId: string) => json<PoolInspection>(`/ops/api/pools/${encodeURIComponent(poolId)}/inspection`, { method: "GET", headers: {} }),

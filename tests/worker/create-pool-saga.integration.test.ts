@@ -25,14 +25,12 @@ beforeEach(async () => {
 });
 
 describe("real D1-to-PoolDO creation saga", () => {
-  it("offers both pool formats to signed-in users without a schedule or feature flag", async () => {
-    const path = "/api/pools/creation-options";
-    const normal = await appFor("owner").fetch(request(path));
-    expect(normal.status).toBe(200);
-    expect(normal.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(await normal.json()).toEqual({ poolTypes: ["share", "survivor"] });
+  it("requires a session to create either format", async () => {
     const anonymous = createWorkerApp({ db: bindings.DB, pools: bindings.POOL_DO, currentUser: async () => null });
-    expect((await anonymous.fetch(request(path))).status).toBe(401);
+    for (const poolType of ["share", "survivor"]) {
+      const input = { poolType, slug: "private", poolName: "Private", password: "correct-password", idempotencyKey: "create" };
+      expect((await anonymous.fetch(request("/api/pools", input))).status).toBe(401);
+    }
   });
   it("initializes exactly once and replays the same reservation", async () => {
     const registry = new PoolRegistry(bindings.DB, new DurablePoolCommandClient(bindings.POOL_DO), bindings.POOL_COMMAND_AUTHENTICATOR_KEY);

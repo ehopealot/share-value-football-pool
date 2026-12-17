@@ -1,4 +1,5 @@
 import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
+import { poolFormatMigration } from "../fixtures/pool-format-migration";
 import migration from "../../src/db/migrations/0001_initial.sql?raw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runSeasonClosureReminderCron, seasonClosureReminderConfigured } from "../../src/worker/season-closure-reminder-cron";
@@ -10,7 +11,7 @@ const token = "test-only-settlement-token";
 const DAY = 24 * 60 * 60 * 1000;
 
 beforeEach(async () => {
-  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }]); migrated = true; }
+  if (!migrated) { await applyD1Migrations(bindings.DB, [{ name: "0001_initial.sql", queries: migration.split(";\n").filter(Boolean) }, poolFormatMigration]); migrated = true; }
   await bindings.DB.exec("CREATE TABLE IF NOT EXISTS season_closure_reminder_cursor (name TEXT PRIMARY KEY, last_pool_id TEXT); DELETE FROM season_closure_reminder_cursor; DELETE FROM pool_registry_command_response; DELETE FROM pool_registry; DELETE FROM user;");
   await bindings.DB.prepare("INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner', 'Owner', 'owner@example.test', 1, 0, 0)").run();
 });
@@ -101,6 +102,7 @@ describe("season closure reminder cron", () => {
   }, 60_000);
 
   it("pages ready pools fairly, bounds each run to 50, and continues after a pool failure", async () => {
+    await bindings.DB.exec("INSERT INTO pool_registry (pool_id,normalized_slug,do_name,creator_id,status,command_id,created_at,pool_type) VALUES ('a-survivor','a-survivor','a-survivor','owner','ready','create-survivor','2030-01-01T00:00:00Z','survivor')");
     const ids = Array.from({ length: 51 }, (_, index) => `page-${String(index).padStart(3, "0")}`);
     for (const id of ids) await bindings.DB.prepare("INSERT INTO pool_registry (pool_id, normalized_slug, do_name, creator_id, status, command_id, created_at) VALUES (?, ?, ?, 'owner', 'ready', ?, '2030-01-01T00:00:00.000Z')").bind(id, id, id, `create-${id}`).run();
     const attempted: string[] = [];

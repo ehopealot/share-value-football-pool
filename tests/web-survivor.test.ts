@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReadSurvivorWeek } from "../src/contracts/survivor";
 import { api, survivorCommandRecovery } from "../src/web/api";
+import { NewPoolForm } from "../src/web/pages/NewPoolPage";
 import { PoolNavigation } from "../src/web/components/Layout";
 import { SurvivorHoldNotices, SurvivorStandingsTable } from "../src/web/pages/SurvivorSeasonPage";
 import { SurvivorAdminSeasonPage, survivorHoldActions } from "../src/web/pages/SurvivorAdminPage";
@@ -26,6 +27,11 @@ const pool = { pool: { poolType: "survivor" as const, poolId: "pool", slug: "poo
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Survivor browser contracts", () => {
+  it("renders both formats immediately with Share selected before any options request", () => {
+    const html = renderToStaticMarkup(createElement(MemoryRouter, {}, createElement(NewPoolForm)));
+    expect(html).toContain('<option value="share" selected="">Share</option>');
+    expect(html).toContain('<option value="survivor">NFL Survivor</option>');
+  });
   it("uses the authorized format for the ribbon without any Share links", () => {
     const markup = renderToStaticMarkup(createElement(MemoryRouter, {}, createElement(PoolNavigation, { slug: "pool", view: pool })));
     expect(markup).toContain("Weekly picks");

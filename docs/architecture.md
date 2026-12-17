@@ -10,7 +10,7 @@ D1 projections are discoverability aids only. They never authorize a wager, calc
 
 The React application is served as Worker assets. `src/web/api.ts` owns typed browser transport and concise server-error presentation. Route pages request authoritative pool views and render compact, semantic tables. `Layout` derives its ribbon from the server session and leaves authentication controls absent while the session is unresolved, avoiding a logged-out flash during navigation.
 
-Share's HTTP read contracts remain unchanged. The pool gate returns the format only to active members; shared pool pages dispatch from that authorized read, and the Survivor ribbon and commissioner controls use the separate authorized Survivor view. The Home projection does not authorize routing or controls. The authenticated creation-options endpoint lists both supported formats. Pool creation and joining do not require an active season or a published calendar. Only the commissioner can open a season.
+Share's HTTP read contracts remain unchanged. The pool gate returns the format only to active members; shared pool pages dispatch from that authorized read, and the Survivor ribbon and commissioner controls use the separate authorized Survivor view. The Home projection does not authorize routing or controls. After session verification the creation form offers Share (default) and NFL Survivor without a separate options request. Pool creation and joining do not require an active season or a published calendar. Only the commissioner can open a season.
 
 ## NFL Survivor
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { nflGameId, nflTeamByName, nflTeamId, prepareReviewedNflSchedule, type NflScheduleImport } from "../src/odds/nfl-schedule";
+import { nflGameId, nflTeamByName, nflTeamId, nflWeekNumber, prepareReviewedNflSchedule, type NflScheduleImport } from "../src/odds/nfl-schedule";
 
 export const nflWeekUrl = (year: number, week: number) => `https://www.nfl.com/schedules/${year}/by-week/week-${week}`;
 export const nflverseUrl = "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv";
@@ -47,7 +47,34 @@ export function verifySchedule(year: number, games: Matchup[], csv: string): Nfl
   const review = { reference: `${nflWeekUrl(year, 1)} through week-18; ${nflverseUrl}`, reviewer: "", reason: "" };
   const draft = { seasonYear: year, phase: "regular" as const, revision: 1, review, weeks,
     games: games.map(g => ({ ...g, home: nflTeamId.parse(g.home), away: nflTeamId.parse(g.away), status: "scheduled" as const, providerEventId: null })) };
+  return validateDraft(draft);
+}
+
+/** Use the last reviewed weekly sets as the independent matchup check, not the live status of past games. */
+export async function refreshWeek(prior: NflScheduleImport, week: number, download: (url: string) => Promise<string>): Promise<NflScheduleImport> {
+  nflWeekNumber.parse(week);
+  prepareReviewedNflSchedule(prior);
+  const url = nflWeekUrl(prior.seasonYear, week);
+  const rows = parseOfficialWeek(await download(url), prior.seasonYear, week);
+  const current = new Map(rows.map(row => [row.id, row]));
+  if (current.size !== rows.length || rows.length !== prior.games.filter(g => g.week === week).length) {
+    throw new Error(`Week ${week}: incomplete or duplicate official slate`);
+  }
+  let changed = false;
+  const games = prior.games.map(game => {
+    if (game.week !== week) return game;
+    const row = current.get(game.id);
+    if (!row || row.home !== game.home || row.away !== game.away) throw new Error(`Week ${week}: official matchup changed for ${game.id}`);
+    if (game.status !== "scheduled" || game.kickoff !== null || row.kickoff === null) return game;
+    changed = true;
+    return { ...game, kickoff: row.kickoff };
+  });
+  if (!changed) throw new Error(`Week ${week}: no new TBD kickoffs announced`);
+  return validateDraft({ ...prior, games, revision: prior.revision + 1, review: { reference: url, reviewer: "", reason: "" } });
+}
+
+function validateDraft(draft: NflScheduleImport) {
   // Apply the exact same whole-season checks as publication, but leave the actual draft unsigned.
-  prepareReviewedNflSchedule({ ...draft, review: { ...review, reviewer: "validation only", reason: "unpublished draft" } });
+  prepareReviewedNflSchedule({ ...draft, review: { ...draft.review, reviewer: "validation only", reason: "unpublished draft" } });
   return draft;
 }
